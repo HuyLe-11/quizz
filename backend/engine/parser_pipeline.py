@@ -24,9 +24,10 @@ from .quiz_parser import (
 
 # Uppercase markers after whitespace:
 # never treat the h. in km/h. as H.
+# Support ASCII and fullwidth option markers.
 MARKER = re.compile(
     r"(?<!\S)(?:\*\*|__)?"
-    r"(?:\(([A-H])\)|([A-H])[.):,])"
+    r"(?:[（(]([A-HＡ-Ｈ])[）)]|([A-HＡ-Ｈ])[.):,．）：，])"
     r"(?:\*\*|__)?[ \t]*"
 )
 
@@ -44,72 +45,211 @@ UNSUPPORTED_SECTION = re.compile(
 )
 
 
+def _marker_label(match: re.Match) -> str:
+    return unicodedata.normalize(
+        "NFKC",
+        match.group(1) or match.group(2),
+    )
+
+
+def _consecutive(labels: list[str]) -> bool:
+    return len(labels) >= 2 and all(
+        ord(b) == ord(a) + 1
+        for a, b in zip(labels, labels[1:])
+    )
+
+
+def _split_option_line(line: str) -> list[str]:
+    matches = list(MARKER.finditer(line))
+
+    labels = [
+        _marker_label(m)
+        for m in matches
+    ]
+
+    if not _consecutive(labels):
+        return [line]
+
+    prefix = line[:matches[0].start()].strip()
+
+    if prefix and not (
+        QUESTION_START.match(prefix)
+        or NUMBERED_START.match(prefix)
+    ):
+        return [line]
+
+    parts = [
+        line[
+            m.end():
+            matches[i + 1].start()
+            if i + 1 < len(matches)
+            else len(line)
+        ].strip()
+        for i, m in enumerate(matches)
+    ]
+
+    # Keep an explicit final label even when its
+    # content wraps to the next line or page.
+    # Require a strong anchored run.
+    # Never invent a missing label.
+    if not all(parts) and not (
+        not prefix
+        and len(parts) >= 3
+        and all(parts[:-1])
+        and not parts[-1]
+    ):
+        return [line]
+
+    return (
+        [prefix] if prefix else []
+    ) + [
+        f"{label}. {part}".rstrip()
+        for label, part in zip(labels, parts)
+    ]
+
+
+def _standalone_marker(line: str):
+    matches = list(MARKER.finditer(line))
+
+    if len(matches) != 1:
+        return None
+
+    m = matches[0]
+
+    if line[:m.start()].strip():
+        return None
+
+    return (
+        _marker_label(m),
+        line[m.end():].strip(),
+        "," in m.group() or "，" in m.group(),
+    )
+
+
+def _normalize_comma_runs(
+    lines: list[str],
+    active: list[bool],
+) -> list[str]:
+    """Repair comma labels only in a contiguous A-starting option run."""
+
+    output = list(lines)
+
+    i = 0
+
+    while i < len(lines):
+        if not active[i]:
+            i += 1
+            continue
+
+        first = _standalone_marker(lines[i])
+
+        if (
+            first is None
+            or first[0] != "A"
+            or not first[1]
+        ):
+            i += 1
+            continue
+
+        run = [first]
+
+        j = i + 1
+
+        while (
+            j < len(lines)
+            and active[j]
+            and len(run) < 8
+        ):
+            item = _standalone_marker(lines[j])
+
+            if item is None or not item[1]:
+                break
+
+            if ord(item[0]) != ord(run[-1][0]) + 1:
+                break
+
+            run.append(item)
+
+            j += 1
+
+        if (
+            len(run) >= 2
+            and any(item[2] for item in run)
+        ):
+            for k, (
+                label,
+                content,
+                comma,
+            ) in enumerate(run, i):
+
+                if comma:
+                    output[k] = f"{label}. {content}"
+
+        i = j
+
+    return output
+
+
 def normalize_option_layout(
     pages: list[str],
 ) -> list[str]:
-    """Split only anchored, consecutive multi-option runs; preserve content."""
+    """Normalize observed choice markers without changing page boundaries."""
+
     output = []
+
     in_code = False
+    in_question = False
 
     for page in pages:
         lines = []
+        active = []
 
         for line in page.splitlines():
+
             if line.strip().startswith("```"):
                 in_code = not in_code
-                lines.append(line)
-                continue
 
-            if in_code:
-                lines.append(line)
-                continue
+                parts = [line]
 
-            matches = list(MARKER.finditer(line))
+                allowed = False
 
-            labels = [
-                match.group(1) or match.group(2)
-                for match in matches
-            ]
+            elif in_code:
 
-            if len(matches) < 2 or any(
-                ord(b) != ord(a) + 1
-                for a, b in zip(labels, labels[1:])
-            ):
-                lines.append(line)
-                continue
+                parts = [line]
 
-            prefix = line[:matches[0].start()].strip()
+                allowed = False
 
-            if prefix and not (
-                QUESTION_START.match(prefix)
-                or NUMBERED_START.match(prefix)
-            ):
-                lines.append(line)
-                continue
+            else:
 
-            parts = [
-                line[
-                    match.end():
-                    matches[index + 1].start()
-                    if index + 1 < len(matches)
-                    else len(line)
-                ].strip()
-                for index, match in enumerate(matches)
-            ]
+                if SECTION_HEADING.match(
+                    _heading_text(line)
+                ):
+                    in_question = False
 
-            if not all(parts):
-                lines.append(line)
-                continue
+                elif (
+                    QUESTION_START.match(line)
+                    or NUMBERED_START.match(line)
+                ):
+                    in_question = True
 
-            if prefix:
-                lines.append(prefix)
+                parts = _split_option_line(line)
 
-            lines.extend(
-                f"{label}. {part}"
-                for label, part in zip(labels, parts)
+                allowed = in_question
+
+            lines.extend(parts)
+
+            active.extend(
+                [allowed] * len(parts)
             )
 
-        output.append("\n".join(lines))
+        output.append(
+            "\n".join(
+                _normalize_comma_runs(
+                    lines,
+                    active,
+                )
+            )
+        )
 
     return output
 
@@ -122,7 +262,10 @@ def _heading_text(line: str) -> str:
         .replace("đ", "d")
     )
 
-    value = unicodedata.normalize("NFKD", value)
+    value = unicodedata.normalize(
+        "NFKD",
+        value,
+    )
 
     return "".join(
         char
@@ -144,7 +287,8 @@ def parse_text_questions(
 ) -> list[dict]:
     """Respect numbered section boundaries while retaining physical page numbers."""
 
-    # Apply answer-key boundary globally before splitting into sections.
+    # Apply answer-key boundary globally
+    # before splitting into sections.
     pages = _strip_answer_key_pages(pages)
 
     segments: list[tuple[str, list[list[str]]]] = [
@@ -154,30 +298,42 @@ def parse_text_questions(
     in_code = False
 
     for index, page in enumerate(pages):
+
         for line in page.splitlines():
+
             if line.strip().startswith("```"):
                 in_code = not in_code
 
             if (
                 not in_code
-                and SECTION_HEADING.match(_heading_text(line))
+                and SECTION_HEADING.match(
+                    _heading_text(line)
+                )
             ):
                 segments.append(
-                    (line.strip(), [[] for _ in pages])
+                    (
+                        line.strip(),
+                        [[] for _ in pages],
+                    )
                 )
 
             else:
+
                 segments[-1][1][index].append(line)
 
     result = []
 
     for heading, segment in segments:
+
         text = [
             "\n".join(lines)
             for lines in segment
         ]
 
-        if not any(page.strip() for page in text):
+        if not any(
+            page.strip()
+            for page in text
+        ):
             continue
 
         if (
@@ -200,12 +356,17 @@ def parse_text_questions(
         )
 
         for question in questions:
+
             if heading:
+
                 question["section_instruction"] = "\n".join(
                     part
                     for part in (
                         heading,
-                        question.get("section_instruction", ""),
+                        question.get(
+                            "section_instruction",
+                            "",
+                        ),
                     )
                     if part
                 )
@@ -213,10 +374,13 @@ def parse_text_questions(
             if UNSUPPORTED_SECTION.search(
                 _heading_text(heading)
             ):
-                # The current parser contract does not support
-                # per-statement true/false.
-                # Preserve statements instead of inventing answers.
+                # The current parser contract does not
+                # support per-statement true/false.
+                # Preserve statements instead of
+                # inventing answers.
+
                 for option in question["mcp_options"]:
+
                     question["question_content"].append({
                         "type": "text",
                         "value": (
@@ -245,16 +409,28 @@ def parse_text_questions(
 def _review_unresolved_media(
     questions: list[dict],
 ) -> None:
+
     for question in questions:
+
         text = (
-            _text(question.get("question_content", []))
+            _text(
+                question.get(
+                    "question_content",
+                    [],
+                )
+            )
             + "\n"
             + question.get("shared_passage", "")
         )
 
         text += "\n" + "\n".join(
-            _text(option.get("content", []))
-            for option in question.get("mcp_options", [])
+            _text(
+                option.get("content", [])
+            )
+            for option in question.get(
+                "mcp_options",
+                [],
+            )
         )
 
         if re.search(
@@ -264,9 +440,11 @@ def _review_unresolved_media(
             re.I,
         ):
             question["parse_fallback"] = True
+
             question["requires_source_image"] = True
 
             if not question.get("parser_warning"):
+
                 question["parser_warning"] = (
                     "Ảnh OCR chưa có đường dẫn lưu trữ ổn định; "
                     "cần xem PDF gốc."
@@ -278,34 +456,52 @@ def _review_uncertain_scan(
     questions: list[dict],
 ) -> None:
     """Flag suspicious truncation without inventing missing content."""
+
     try:
+
         with pymupdf.open(
             stream=pdf,
             filetype="pdf",
         ) as document:
+
             scanned = {
                 index
                 for index, page in enumerate(document, 1)
                 if not page.get_text().strip()
             }
 
-    except (RuntimeError, ValueError, TypeError):
+    except (
+        RuntimeError,
+        ValueError,
+        TypeError,
+    ):
         return
 
     for question in questions:
+
         if question.get("page_number") not in scanned:
             continue
 
         options = [
-            _text(option.get("content", []))
-            for option in question.get("mcp_options", [])
+            _text(
+                option.get("content", [])
+            )
+            for option in question.get(
+                "mcp_options",
+                [],
+            )
         ]
 
         if len(options) < 3:
             continue
 
         ends = [
-            bool(re.search(r"[.!?…]$", option))
+            bool(
+                re.search(
+                    r"[.!?…]$",
+                    option,
+                )
+            )
             for option in options
         ]
 
@@ -318,11 +514,18 @@ def _review_uncertain_scan(
         )
 
         if suspicious:
+
             question["parse_fallback"] = True
+
             question["requires_source_image"] = True
-            question.setdefault("parser_warning", None)
+
+            question.setdefault(
+                "parser_warning",
+                None,
+            )
 
             if not question["parser_warning"]:
+
                 question["parser_warning"] = (
                     "OCR có thể thiếu dòng ở một lựa chọn; "
                     "cần đối chiếu PDF gốc."
@@ -342,6 +545,7 @@ def parse_pdf_questions(
     because SQLite has no separate passage column.
     Preview renders the same context separately.
     """
+
     original = list(raw_page_texts)
 
     started = time.perf_counter()
@@ -361,9 +565,13 @@ def parse_pdf_questions(
         enriched,
     )
 
-    normalized = normalize_option_layout(normalized)
+    normalized = normalize_option_layout(
+        normalized
+    )
 
-    preprocess_seconds = time.perf_counter() - started
+    preprocess_seconds = (
+        time.perf_counter() - started
+    )
 
     started = time.perf_counter()
 
@@ -392,7 +600,9 @@ def parse_pdf_questions(
         questions,
     )
 
-    _review_unresolved_media(questions)
+    _review_unresolved_media(
+        questions
+    )
 
     review_document_format(
         pdf_contents,
@@ -404,7 +614,9 @@ def parse_pdf_questions(
     )
 
     if embed_context:
+
         for question in questions:
+
             context = [
                 question.get(key, "")
                 for key in (
