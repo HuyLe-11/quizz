@@ -23,9 +23,17 @@ from .quiz_parser import (
     _strip_answer_key_pages,
     LAYOUT_MARKER,
     following_anchored_options,
+    _join_split_question_headings,
+    CODE_FENCE,
 )
 
 from .ocr_option_recovery import outside_inline_matches
+
+from .parser_shared_context import (
+    ScopedContext,
+    locate_contexts,
+    attach_context,
+)
 
 
 MARKER = LAYOUT_MARKER
@@ -90,6 +98,9 @@ def _split_option_line(line: str) -> list[str]:
         for i, m in enumerate(matches)
     ]
 
+    # Keep an explicit final label when its content wraps.
+    # Require a strong anchored run.
+    # Never invent a missing label.
     if not all(parts) and not (
         not prefix
         and len(parts) >= 3
@@ -134,6 +145,7 @@ def _normalize_comma_runs(
     """Repair comma labels only in a contiguous A-starting option run."""
 
     output = list(lines)
+
     i = 0
 
     while i < len(lines):
@@ -152,6 +164,7 @@ def _normalize_comma_runs(
             continue
 
         run = [first]
+
         j = i + 1
 
         while (
@@ -168,6 +181,7 @@ def _normalize_comma_runs(
                 break
 
             run.append(item)
+
             j += 1
 
         if (
@@ -179,6 +193,7 @@ def _normalize_comma_runs(
                 content,
                 comma,
             ) in enumerate(run, i):
+
                 if comma:
                     output[k] = f"{label}. {content}"
 
@@ -190,21 +205,35 @@ def _normalize_comma_runs(
 def normalize_option_layout(
     pages: list[str],
 ) -> list[str]:
-    """Normalize observed choice markers without changing page boundaries."""
+    """Normalize observed markers without changing page boundaries."""
+
+    pages = _join_split_question_headings(pages)
+
+    plan = locate_contexts(
+        pages,
+        _is_numbered_section,
+    )
 
     output = []
 
     in_code = False
     in_question = False
 
-    for page in pages:
+    for page_index, page in enumerate(pages):
         lines = []
         active = []
 
         raw_lines = page.splitlines()
 
         for index, line in enumerate(raw_lines):
-            if line.strip().startswith("```"):
+
+            if (page_index, index) in plan.protected:
+                # Preserve confirmed shared-context content.
+                parts = [line]
+                allowed = False
+                in_question = False
+
+            elif line.strip().startswith(CODE_FENCE):
                 in_code = not in_code
 
                 parts = [line]
@@ -228,8 +257,6 @@ def normalize_option_layout(
 
                 parts = _split_option_line(line)
 
-                # Do not irreversibly split a question
-                # header if a separate option run exists.
                 if (
                     len(parts) > 1
                     and (
@@ -277,9 +304,18 @@ def _heading_text(line: str) -> str:
     )
 
     return "".join(
-        char for char in value
+        char
+        for char in value
         if not unicodedata.combining(char)
     ).upper()
+
+
+def _is_numbered_section(line: str) -> bool:
+    return bool(
+        SECTION_HEADING.match(
+            _heading_text(line)
+        )
+    )
 
 
 def _text(blocks: list[dict]) -> str:
@@ -295,29 +331,66 @@ def parse_text_questions(
 ) -> list[dict]:
     """Respect section boundaries and retain physical page numbers."""
 
+    # Apply the answer-key boundary globally.
     pages = _strip_answer_key_pages(pages)
 
-    segments: list[tuple[str, list[list[str]]]] = [
-        ("", [[] for _ in pages])
+    plan = locate_contexts(
+        pages,
+        _is_numbered_section,
+    )
+
+    segments: list[
+        tuple[
+            str,
+            list[list[str]],
+            ScopedContext | None,
+        ]
+    ] = [
+        ("", [[] for _ in pages], None)
     ]
+
+    heading = ""
 
     in_code = False
 
     for index, page in enumerate(pages):
-        for line in page.splitlines():
-            if line.strip().startswith("```"):
+        for line_index, line in enumerate(
+            page.splitlines()
+        ):
+            position = (index, line_index)
+
+            if position in plan.headings:
+                # Start an independent question segment,
+                # retaining the enclosing numbered section.
+                segments.append(
+                    (
+                        heading,
+                        [[] for _ in pages],
+                        plan.headings[position],
+                    )
+                )
+
+                continue
+
+            if position in plan.protected:
+                # The original content is retained
+                # in the confirmed context object.
+                continue
+
+            if line.strip().startswith(CODE_FENCE):
                 in_code = not in_code
 
             if (
                 not in_code
-                and SECTION_HEADING.match(
-                    _heading_text(line)
-                )
+                and _is_numbered_section(line)
             ):
+                heading = line.strip()
+
                 segments.append(
                     (
-                        line.strip(),
+                        heading,
                         [[] for _ in pages],
+                        None,
                     )
                 )
 
@@ -326,7 +399,7 @@ def parse_text_questions(
 
     result = []
 
-    for heading, segment in segments:
+    for heading, segment, context in segments:
         text = [
             "\n".join(lines)
             for lines in segment
@@ -348,12 +421,20 @@ def parse_text_questions(
                 for line in page.splitlines()
             )
         ):
+            # Document metadata before a numbered
+            # section is not a question.
             continue
 
         questions = parse_questions_by_pages(
             text,
             exam_name,
         )
+
+        if context is not None:
+            attach_context(
+                questions,
+                context,
+            )
 
         for question in questions:
             if heading:
@@ -425,6 +506,7 @@ def _review_unresolved_media(
             re.I,
         ):
             question["parse_fallback"] = True
+
             question["requires_source_image"] = True
 
             if not question.get("parser_warning"):
@@ -490,6 +572,7 @@ def _review_uncertain_scan(
 
         if suspicious:
             question["parse_fallback"] = True
+
             question["requires_source_image"] = True
 
             question.setdefault(
