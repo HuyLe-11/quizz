@@ -11,65 +11,95 @@ import unicodedata
 
 from .ocr_option_recovery import recover_four_options
 
+
 QUESTION_START = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*"
     r"(?:Câu(?:\s+hỏi|\s+số)?|Cau(?:\s+hoi|\s+so)?|Question|Q)\s*"
-    r"(\d{1,4})\s*[.:)\-]?\s*(?:\*\*|__)?\s*(.*)$", re.I,
+    r"(\d{1,4})\s*[.:)\-]?\s*(?:\*\*|__)?\s*(.*)$",
+    re.I,
 )
+
 NUMBERED_START = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?(\d{1,3})[.)]\s*"
     r"(?:\*\*|__)?\s+(.+)$"
 )
+
 OPTION_START = re.compile(
     r"^\s*(?:[-*+•○◯◉●]\s*)?(?:\*\*|__)?\s*"
-    r"(?:\(([A-H])\)|([A-H])[.):])\s*(?:\*\*|__)?\s*(.*)$", re.I,
+    r"(?:\(([A-H])\)|([A-H])[.):])\s*(?:\*\*|__)?\s*(.*)$",
+    re.I,
 )
+
 TABLE_OPTION = re.compile(
     r"^\s*\|\s*(?:\*\*|__)?\s*([A-H])[.):]?\s*"
-    r"(?:\*\*|__)?\s*\|\s*(.*?)\s*\|\s*$", re.I,
+    r"(?:\*\*|__)?\s*\|\s*(.*?)\s*\|\s*$",
+    re.I,
 )
+
 INLINE_OPTION = re.compile(
-    r"(?<![\w])(?:\*\*|__)?([A-H])[.):]\s*(?:\*\*|__)?\s+", re.I,
+    r"(?<![\w])(?:\*\*|__)?([A-H])[.):]\s*(?:\*\*|__)?\s+",
+    re.I,
 )
+
 SECTION_START = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*(?:"
     r"Mark\s+the\s+letter\b|Read\s+the\s+(?:following\s+)?(?:passage|text)\b|"
     r"(?:Question\s+[IVXLCDM]+\s*[.:-]\s*)?Choose\s+the\s+letter\b|"
     r"Choose\s+the\s+(?:best|correct)\b|Select\s+the\s+(?:best|correct)\b|"
     r"Identify\s+the\b|Chọn\s+(?:đáp\s+án|câu|phương\s+án)\b|"
-    r"Đọc\s+(?:đoạn|bài)\b)", re.I,
+    r"Đọc\s+(?:đoạn|bài)\b)",
+    re.I,
 )
-EXAM_END = re.compile(r"^\s*[-–—\s]*HẾT\s*[-–—\s]*$", re.I)
+
+EXAM_END = re.compile(
+    r"^\s*[-–—\s]*HẾT\s*[-–—\s]*$",
+    re.I,
+)
+
 PAGE_NOISE = re.compile(
     r"^\s*(?:(?:Trang|Page)\s+\d+(?:\s*[/|]\s*\d+)?|"
-    r"\d+\s*/\s*\d+)\s*$", re.I,
+    r"\d+\s*/\s*\d+)\s*$",
+    re.I,
 )
+
 LMS_NOISE = re.compile(
     r"^(?:Select\s+one\s*:|Select\s+all\s+that\s+apply\s*:|Complete|"
     r"Not\s+yet\s+answered|Flag\s+question|"
     r"Mark\s+\d+(?:[.,]\d+)?\s+out\s+of\s+\d+(?:[.,]\d+)?|"
-    r"Question\s+text|Remove\s+flag)$", re.I,
+    r"Question\s+text|Remove\s+flag)$",
+    re.I,
 )
+
 FILL_IN_HINT = re.compile(
     r"(?:điền\s+(?:vào|từ)|trả\s+lời\s+ngắn|fill\s+in|short\s+answer|_{3,})",
     re.I,
 )
-REFERENCE_MARKER_LINE = re.compile(r"^[A-D](?:\s+[A-D]){0,3}$", re.I)
+
+REFERENCE_MARKER_LINE = re.compile(
+    r"^[A-D](?:\s+[A-D]){0,3}$",
+    re.I,
+)
+
 EMBEDDED_DIRECTIVE = re.compile(
     r"\s+(?=(?:\*\*|__)?(?:Mark\s+the\s+letter|"
-    r"Read\s+the\s+(?:following\s+)?passage)\b)", re.I,
+    r"Read\s+the\s+(?:following\s+)?passage)\b)",
+    re.I,
 )
+
 OCR_PUNCTUATION = str.maketrans(
     "ＡＢＣＤＥＦＧＨａｂｃｄｅｆｇｈ．：）",
-    "ABCDEFGHabcdefgh.:)"
+    "ABCDEFGHabcdefgh.:)",
 )
 
 ANSWER_KEY_HEADING = re.compile(
     r"(?:DAP\s+AN(?:\s+(?:THAM\s+KHAO|CHINH\s+THUC))?|"
     r"BANG\s+DAP\s+AN|HUONG\s+DAN\s+CHAM|"
-    r"ANSWER\s+KEYS?|KEY\s+TO\s+(?:THE\s+)?ANSWERS?)",
+    r"ANSWER\s+KEYS?|KEY\s+TO\s+(?:THE\s+)?ANSWERS?)"
+    r"(?:\s+(?:MA\s+DE|DE\s+SO|EXAM\s+CODE)\s*[:#]?\s*"
+    r"(?:\[[A-Z0-9-]{1,20}\]|\([A-Z0-9-]{1,20}\)|[A-Z0-9-]{1,20}))?",
     re.I,
 )
+
 ANSWER_KEY_INSTITUTION = re.compile(
     r"^(?:BO|SO|PHONG)\s+(?:(?:GIAO\s+DUC)|"
     r"(?:GD\s*(?:VA|&)\s*DT))\b",
@@ -80,101 +110,160 @@ ANSWER_KEY_INSTITUTION = re.compile(
 def _slug(value: str) -> str:
     ascii_value = (
         unicodedata.normalize("NFKD", value)
-        .encode("ascii", "ignore").decode().lower()
+        .encode("ascii", "ignore")
+        .decode()
+        .lower()
     )
-    return re.sub(r"[^a-z0-9]+", "_", ascii_value).strip("_") or "pdf_quiz"
+    return re.sub(
+        r"[^a-z0-9]+",
+        "_",
+        ascii_value,
+    ).strip("_") or "pdf_quiz"
 
 
 def _block(text: str) -> list[dict[str, str]]:
     text = text.strip()
+
     if not text:
         return []
-    if any(marker in text for marker in ("$", "\\(", "\\[", "\\underline")):
+
+    if any(
+        marker in text
+        for marker in ("$", "\\(", "\\[", "\\underline")
+    ):
         return [{"type": "latex", "value": text}]
+
     return [{"type": "text", "value": text}]
 
 
 def _clean_line(line: str) -> str:
     return (
-        line.replace("\ufeff", "").replace("\u200b", "")
-        .replace("\u00a0", " ").translate(OCR_PUNCTUATION).strip()
+        line.replace("\ufeff", "")
+        .replace("\u200b", "")
+        .replace("\u00a0", " ")
+        .translate(OCR_PUNCTUATION)
+        .strip()
     )
 
 
 def _normalize_heading(line: str) -> str:
     """Normalize Vietnamese diacritics and heading markup."""
     text = line.replace("Đ", "D").replace("đ", "d")
+
     text = unicodedata.normalize("NFKD", text)
+
     text = "".join(
-        char for char in text
+        char
+        for char in text
         if not unicodedata.combining(char)
     )
+
     text = re.sub(r"<[^>]*>", " ", text)
+
     text = re.sub(
         r"^[\s#*_`~:;\-–—]+|[\s#*_`~:;\-–—]+$",
         "",
         text,
     )
+
     return " ".join(text.upper().split())
 
 
 def _is_answer_key_heading(line: str) -> bool:
     normalized = _normalize_heading(line)
-    return bool(ANSWER_KEY_HEADING.fullmatch(normalized))
+
+    return bool(
+        ANSWER_KEY_HEADING.fullmatch(normalized)
+    )
 
 
-def _strip_answer_key_pages(page_texts: list[str]) -> list[str]:
+def _strip_answer_key_pages(
+    page_texts: list[str],
+) -> list[str]:
     """Remove answer-key pages and same-page answer-key suffixes.
 
-    Answer-key pages may begin with institution metadata before
-    the answer-key heading. A same-page key can follow the final
-    question. Neither case may be appended to option D.
+    Preserve explicit and numbered questions before answer keys.
+    Preserve cross-page option continuations.
+    Ignore answer-key headings inside fenced code.
     """
     kept: list[str] = []
+
+    in_code = False
+    seen_question = False
 
     for page in page_texts:
         lines = (page or "").splitlines()
 
-        heading = next(
-            (
-                index
-                for index, line in enumerate(lines)
-                if _is_answer_key_heading(line)
-            ),
-            None,
-        )
+        heading = None
+        page_question = False
+        page_option = False
+
+        for index, raw in enumerate(lines):
+            line = _clean_line(raw)
+
+            if line.startswith("```"):
+                in_code = not in_code
+                continue
+
+            if in_code:
+                continue
+
+            if _is_answer_key_heading(line):
+                heading = index
+                break
+
+            if (
+                QUESTION_START.match(line)
+                or NUMBERED_START.match(line)
+            ):
+                page_question = True
+
+            if _match_option(line):
+                page_option = True
 
         if heading is None:
             kept.append(page or "")
+
+            seen_question = (
+                seen_question or page_question
+            )
+
             continue
 
-        # No question before this header:
-        # the entire page is an answer sheet.
-        if not any(
-            QUESTION_START.match(_clean_line(line))
-            for line in lines[:heading]
+        # Preserve a same-page question or
+        # a cross-page option continuation.
+        if not (
+            page_question
+            or (seen_question and page_option)
         ):
             break
 
-        # Otherwise the key follows the exam on the same page.
         cut_at = heading
-
         probe = heading - 1
+
         while probe >= 0 and not lines[probe].strip():
             probe -= 1
 
-        if probe >= 0 and ANSWER_KEY_INSTITUTION.match(
-            _normalize_heading(lines[probe])
+        if (
+            probe >= 0
+            and ANSWER_KEY_INSTITUTION.match(
+                _normalize_heading(lines[probe])
+            )
         ):
             cut_at = probe
 
-        kept.append("\n".join(lines[:cut_at]))
+        kept.append(
+            "\n".join(lines[:cut_at])
+        )
+
         break
 
     return kept
 
 
-def _split_embedded_directive(raw_line: str) -> list[str]:
+def _split_embedded_directive(
+    raw_line: str,
+) -> list[str]:
     match = EMBEDDED_DIRECTIVE.search(raw_line)
 
     if match and re.search(
@@ -204,6 +293,45 @@ def _is_noise(line: str) -> bool:
     )
 
 
+def _content_table_separator(
+    lines: list[str],
+    index: int,
+) -> bool:
+    """Preserve Markdown separators with adjacent, matching table rows."""
+    if index == 0 or index + 1 >= len(lines):
+        return False
+
+    before, line, after = (
+        _clean_line(lines[i])
+        for i in (index - 1, index, index + 1)
+    )
+
+    if not all(
+        value.startswith("|") and value.endswith("|")
+        for value in (before, line, after)
+    ):
+        return False
+
+    cells = [
+        part.strip()
+        for part in line[1:-1].split("|")
+    ]
+
+    return (
+        bool(cells)
+        and all(
+            re.fullmatch(r":?-{3,}:?", part)
+            for part in cells
+        )
+        and before.count("|")
+        == line.count("|")
+        == after.count("|")
+        and not TABLE_OPTION.match(before)
+        and not re.fullmatch(r"\|[\s|:-]+\|", before)
+        and not re.fullmatch(r"\|[\s|:-]+\|", after)
+    )
+
+
 def _inline_options(
     line: str,
     expected_first: str = "A",
@@ -212,6 +340,7 @@ def _inline_options(
 
     if expected_first == "A" and len(matches) < 4:
         recovered = recover_four_options(line)
+
         if recovered is not None:
             return recovered
 
@@ -321,7 +450,12 @@ def _starts_complete_option_restart(
 
 
 def _new_section(start: str) -> dict:
-    start = re.sub(r"^\s*#{1,6}\s+", "", start).strip()
+    start = re.sub(
+        r"^\s*#{1,6}\s+",
+        "",
+        start,
+    ).strip()
+
     return {
         "instruction": start,
         "passage": [],
@@ -333,7 +467,10 @@ def _new_section(start: str) -> dict:
     }
 
 
-def _append_section_line(section: dict, line: str) -> None:
+def _append_section_line(
+    section: dict,
+    line: str,
+) -> None:
     if not section["instruction_complete"]:
         section["instruction"] += "\n" + line
 
@@ -347,7 +484,10 @@ def _append_section_line(section: dict, line: str) -> None:
         section["instruction"] += "\n" + line
 
 
-def _finish_question(item: dict, slug: str) -> dict:
+def _finish_question(
+    item: dict,
+    slug: str,
+) -> dict:
     prompt = item["prompt"].strip()
     choices = item["options"]
     instruction = item["section_instruction"]
@@ -416,10 +556,18 @@ def _finish_question(item: dict, slug: str) -> dict:
     )
 
     if (
-        re.search(r"underlined\s+part\s+is\s+pronounced", instruction, re.I)
+        re.search(
+            r"underlined\s+part\s+is\s+pronounced",
+            instruction,
+            re.I,
+        )
         and len(choices) == 4
         and any(
-            not re.search(r"\\underline|<u(?:\s[^>]*)?>|\u0332", choice["text"], re.I)
+            not re.search(
+                r"\\underline|<u(?:\s[^>]*)?>|\u0332",
+                choice["text"],
+                re.I,
+            )
             for choice in choices
         )
     ):
@@ -498,13 +646,15 @@ def parse_questions_by_pages(
 ) -> list[dict]:
     """Parse ordered OCR pages without database or network operations."""
 
-    # Important: stop at the answer key BEFORE processing options.
+    # Stop at the answer key before processing options.
     page_texts = _strip_answer_key_pages(page_texts)
 
     groups: list[dict] = []
+
     current: dict | None = None
     current_option: dict | None = None
     section: dict | None = None
+
     in_code_fence = False
     previous_blank = False
     ended = False
@@ -557,7 +707,9 @@ def parse_questions_by_pages(
             for choice in current["options"]
         ):
             current["uncertain"] = True
+
             append(f"{label}. {content}")
+
             return
 
         current_option = {
@@ -606,7 +758,9 @@ def parse_questions_by_pages(
 
             if line.startswith("```"):
                 in_code_fence = not in_code_fence
+
                 append(line)
+
                 continue
 
             if in_code_fence:
@@ -614,17 +768,39 @@ def parse_questions_by_pages(
                 continue
 
             if _is_noise(line):
+
+                # A Markdown separator is not noise
+                # when it belongs to a content table.
+                if _content_table_separator(
+                    logical_lines,
+                    line_index,
+                ):
+                    if (
+                        section is not None
+                        and section["collecting"]
+                    ):
+                        _append_section_line(section, line)
+                    else:
+                        append(line)
+
+                    previous_blank = False
+
                 continue
 
             if SECTION_START.match(line):
                 section = _new_section(line)
+
                 current = None
                 current_option = None
+
                 after_completed_options.clear()
+
                 previous_blank = False
+
                 continue
 
             explicit = QUESTION_START.match(line)
+
             numbered = (
                 NUMBERED_START.match(line)
                 if explicit is None
@@ -685,7 +861,9 @@ def parse_questions_by_pages(
                 }
 
                 groups.append(current)
+
                 current_option = None
+
                 after_completed_options.clear()
 
                 prompt, inline = _inline_options(
@@ -701,6 +879,7 @@ def parse_questions_by_pages(
                     )
 
                 previous_blank = False
+
                 continue
 
             if section is not None and section["collecting"]:
@@ -708,7 +887,9 @@ def parse_questions_by_pages(
                     section,
                     line,
                 )
+
                 previous_blank = False
+
                 continue
 
             if current is None:
@@ -723,7 +904,9 @@ def parse_questions_by_pages(
                 current["reference_labels"].extend(
                     line.split()
                 )
+
                 previous_blank = False
+
                 continue
 
             if (
@@ -795,6 +978,7 @@ def parse_questions_by_pages(
                     }
 
                     groups.append(current)
+
                     current_option = None
 
                 after_completed_options.clear()
@@ -819,6 +1003,7 @@ def parse_questions_by_pages(
                     )
 
                 previous_blank = False
+
                 continue
 
             option = _match_option(line)
@@ -831,7 +1016,9 @@ def parse_questions_by_pages(
             previous_blank = False
 
     if not groups:
-        # Keep reviewable drafts for OCR pages without headings.
+
+        # Keep reviewable drafts for OCR pages
+        # without headings.
         for page_number, page_text in enumerate(
             page_texts,
             start=1,
@@ -845,8 +1032,11 @@ def parse_questions_by_pages(
 
             lines = [
                 value
-                for value in lines
-                if value and not _is_noise(value)
+                for index, value in enumerate(lines)
+                if value and (
+                    not _is_noise(value)
+                    or _content_table_separator(lines, index)
+                )
             ]
 
             if (
@@ -879,7 +1069,9 @@ def parse_questions_by_pages(
                             )
 
                     recovered.extend(inline)
+
                     last_option = recovered[-1]
+
                     continue
 
                 option = _match_option(line)
