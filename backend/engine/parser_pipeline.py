@@ -46,6 +46,10 @@ from .parser_question_identity import (
     plan_question_identities,
 )
 
+from .parser_type_report import (
+    build_question_type_report,
+)
+
 
 MARKER = LAYOUT_MARKER
 
@@ -80,10 +84,7 @@ def _consecutive(labels: list[str]) -> bool:
 def _split_option_line(line: str) -> list[str]:
     matches = outside_inline_matches(MARKER, line)
 
-    labels = [
-        _marker_label(m)
-        for m in matches
-    ]
+    labels = [_marker_label(m) for m in matches]
 
     if not _consecutive(labels):
         return [line]
@@ -150,6 +151,7 @@ def _normalize_comma_runs(
     i = 0
 
     while i < len(lines):
+
         if not active[i]:
             i += 1
             continue
@@ -238,6 +240,7 @@ def _normalize_option_layout(
     in_question = False
 
     for page_index, page in enumerate(pages):
+
         lines = []
         active = []
         raw_lines = page.splitlines()
@@ -420,7 +423,6 @@ def _parse_text_questions(
                 and _is_numbered_section(line)
             ):
                 heading = line.strip()
-
                 section_index += 1
 
                 segments.append(
@@ -621,6 +623,7 @@ def _review_uncertain_scan(
         )
 
         if suspicious:
+
             question["parse_fallback"] = True
             question["requires_source_image"] = True
 
@@ -639,6 +642,7 @@ def _review_uncertain_scan(
 def identity_summary(
     questions: list[dict],
 ) -> dict:
+
     counts = Counter(
         q["composite_id"]
         for q in questions
@@ -735,6 +739,10 @@ def parse_pdf_questions(
         questions
     )
 
+    question_type_report = build_question_type_report(
+        questions
+    )
+
     if embed_context:
 
         for question in questions:
@@ -778,7 +786,11 @@ def parse_pdf_questions(
 
             "global_option_repairs": global_option_repairs,
 
-            "question_identity": identity_summary(questions),
+            "question_identity": identity_summary(
+                questions
+            ),
+
+            "question_type": question_type_report,
 
             "final_choice_repairs": final_choices,
 
