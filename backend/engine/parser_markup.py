@@ -11,6 +11,12 @@ from .quiz_parser import (
     _block,
 )
 
+from .parser_context_heading import (
+    expand_context_heading,
+)
+
+from .parser_shared_context import question_range
+
 
 _WRAPPER = re.compile(
     r"\s*<(div|p|h[1-6])(?:\s+[^<>]*)?>"
@@ -61,13 +67,12 @@ def _structural_line(
     line: str,
     is_section: Callable[[str], bool],
 ) -> str:
+
     match = _WRAPPER.fullmatch(line)
 
     if match:
         inner = match.group(2).strip()
 
-        # Do not strip nested markup or convert
-        # arbitrary HTML to text.
         if not re.search(
             r"<[^>]*>",
             inner,
@@ -90,6 +95,7 @@ def _table_end(
     lines: list[str],
     start: int,
 ) -> int | None:
+
     depth = 0
 
     for index in range(start, len(lines)):
@@ -127,8 +133,6 @@ class MarkupPlan:
         if not self.tables:
             return text
 
-        # Single-pass substitution:
-        # never interpret replacement content.
         pattern = re.compile(
             "|".join(
                 map(re.escape, self.tables)
@@ -189,9 +193,9 @@ def prepare_markup(
     *,
     stop_at_end: bool = False,
 ) -> MarkupPlan:
-    """Mask complete standalone same-page tables.
+    """Protect markup and normalize explicit context headings.
 
-    Keep code fences opaque and preserve page indices.
+    Keep code fences opaque and preserve physical page indices.
     """
 
     prefix = "QUIZPDFTABLETOKEN"
@@ -267,6 +271,20 @@ def prepare_markup(
                     line,
                     is_section,
                 )
+
+                expanded = expand_context_heading(
+                    line,
+                    lambda heading: bool(
+                        question_range(heading)
+                    ),
+                )
+
+                line = expanded[0]
+
+                if len(expanded) > 1:
+                    lines[index + 1:index + 1] = (
+                        expanded[1:]
+                    )
 
                 if stop_at_end and line == "HẾT":
                     ended = True
