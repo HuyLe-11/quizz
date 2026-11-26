@@ -9,11 +9,10 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from .ocr_option_recovery import (
-    recover_four_options,
-    outside_inline_matches,
-)
+from .ocr_option_recovery import recover_four_options, outside_inline_matches
 
+
+CODE_FENCE = chr(96) * 3
 
 QUESTION_START = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*"
@@ -25,6 +24,15 @@ QUESTION_START = re.compile(
 NUMBERED_START = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?(\d{1,3})[.)]\s*"
     r"(?:\*\*|__)?\s+(.+)$"
+)
+
+SPLIT_QUESTION_PREFIX = re.compile(
+    r"(?:Câu(?:\s+hỏi|\s+số)?|Cau(?:\s+hoi|\s+so)?|Question|Q)",
+    re.I,
+)
+
+SPLIT_QUESTION_NUMBER = re.compile(
+    r"\d{1,4}(?:[.:)\-](?:\s+.+)?|\s+.+)?"
 )
 
 OPTION_START = re.compile(
@@ -128,11 +136,8 @@ def _slug(value: str) -> str:
         .decode()
         .lower()
     )
-
     return re.sub(
-        r"[^a-z0-9]+",
-        "_",
-        ascii_value,
+        r"[^a-z0-9]+", "_", ascii_value
     ).strip("_") or "pdf_quiz"
 
 
@@ -163,16 +168,12 @@ def _clean_line(line: str) -> str:
 
 def _normalize_heading(line: str) -> str:
     text = line.replace("Đ", "D").replace("đ", "d")
-
     text = unicodedata.normalize("NFKD", text)
-
     text = "".join(
         char for char in text
         if not unicodedata.combining(char)
     )
-
     text = re.sub(r"<[^>]*>", " ", text)
-
     text = re.sub(
         r"^[\s#*_`~:;\-–—]+|[\s#*_`~:;\-–—]+$",
         "",
@@ -190,18 +191,59 @@ def _is_answer_key_heading(line: str) -> bool:
     )
 
 
+def _join_split_question_headings(
+    page_texts: list[str],
+) -> list[str]:
+    """Join observed question prefixes and numbers on adjacent lines."""
+
+    pages = []
+    in_code = False
+
+    for page in page_texts:
+        lines = (page or "").splitlines(keepends=True)
+        output = []
+        i = 0
+
+        while i < len(lines):
+            raw = lines[i]
+            line = _clean_line(raw)
+
+            if line.startswith(CODE_FENCE):
+                in_code = not in_code
+
+            elif (
+                not in_code
+                and i + 1 < len(lines)
+                and SPLIT_QUESTION_PREFIX.fullmatch(line)
+                and SPLIT_QUESTION_NUMBER.fullmatch(
+                    _clean_line(lines[i + 1])
+                )
+            ):
+                output.append(
+                    raw.rstrip() + " " + lines[i + 1].lstrip()
+                )
+
+                i += 2
+                continue
+
+            output.append(raw)
+            i += 1
+
+        pages.append("".join(output))
+
+    return pages
+
+
 def _strip_answer_key_pages(
     page_texts: list[str],
 ) -> list[str]:
     """Remove answer-key material while retaining preceding questions."""
 
     kept: list[str] = []
-
     in_code = False
     seen_question = False
 
-    for page in page_texts:
-
+    for page in _join_split_question_headings(page_texts):
         lines = (page or "").splitlines()
 
         heading = None
@@ -209,10 +251,9 @@ def _strip_answer_key_pages(
         page_option = False
 
         for index, raw in enumerate(lines):
-
             line = _clean_line(raw)
 
-            if line.startswith("```"):
+            if line.startswith(CODE_FENCE):
                 in_code = not in_code
                 continue
 
@@ -257,10 +298,7 @@ def _strip_answer_key_pages(
         ):
             cut_at = probe
 
-        kept.append(
-            "\n".join(lines[:cut_at])
-        )
-
+        kept.append("\n".join(lines[:cut_at]))
         break
 
     return kept
@@ -269,7 +307,6 @@ def _strip_answer_key_pages(
 def _split_embedded_directive(
     raw_line: str,
 ) -> list[str]:
-
     match = EMBEDDED_DIRECTIVE.search(raw_line)
 
     if match and re.search(
@@ -303,7 +340,7 @@ def _content_table_separator(
     lines: list[str],
     index: int,
 ) -> bool:
-    """Recognize a separator belonging to an actual content table."""
+    """Preserve separators belonging to actual Markdown tables."""
 
     if index == 0 or index + 1 >= len(lines):
         return False
@@ -330,9 +367,7 @@ def _content_table_separator(
             re.fullmatch(r":?-{3,}:?", part)
             for part in cells
         )
-        and before.count("|")
-        == line.count("|")
-        == after.count("|")
+        and before.count("|") == line.count("|") == after.count("|")
         and not TABLE_OPTION.match(before)
         and not re.fullmatch(r"\|[\s|:-]+\|", before)
         and not re.fullmatch(r"\|[\s|:-]+\|", after)
@@ -343,14 +378,9 @@ def _inline_options(
     line: str,
     expected_first: str = "A",
 ) -> tuple[str, list[dict[str, str]]]:
-
-    matches = outside_inline_matches(
-        INLINE_OPTION,
-        line,
-    )
+    matches = outside_inline_matches(INLINE_OPTION, line)
 
     if expected_first == "A" and len(matches) < 4:
-
         recovered = recover_four_options(line)
 
         if recovered is not None:
@@ -364,19 +394,15 @@ def _inline_options(
         for match in matches
     ]
 
-    if (
-        labels[0] != expected_first
-        or any(
-            ord(right) != ord(left) + 1
-            for left, right in zip(labels, labels[1:])
-        )
+    if labels[0] != expected_first or any(
+        ord(right) != ord(left) + 1
+        for left, right in zip(labels, labels[1:])
     ):
         return line, []
 
     choices = []
 
     for index, match in enumerate(matches):
-
         end = (
             matches[index + 1].start()
             if index + 1 < len(matches)
@@ -388,14 +414,10 @@ def _inline_options(
             "text": line[match.end():end].strip(),
         })
 
-    return (
-        line[:matches[0].start()].strip(),
-        choices,
-    )
+    return line[:matches[0].start()].strip(), choices
 
 
 def _match_option(line: str) -> tuple[str, str] | None:
-
     table = TABLE_OPTION.match(line)
 
     if table:
@@ -419,16 +441,11 @@ def following_anchored_options(
     lines: list[str],
     index: int,
 ) -> bool:
-    """Bounded, same-page evidence of a separate A/B option run.
-
-    This is evidence, not proof. The caller must retain
-    an ambiguity review flag when using it.
-    """
+    """Bounded, same-page evidence of a separate A/B option run."""
 
     expected = "A"
 
     for raw in lines[index + 1:index + 13]:
-
         line = _clean_line(raw)
 
         if not line or _is_noise(line):
@@ -440,7 +457,7 @@ def following_anchored_options(
             or SECTION_START.match(line)
             or EXAM_END.fullmatch(line)
             or _is_answer_key_heading(line)
-            or line.startswith("```")
+            or line.startswith(CODE_FENCE)
             or re.match(
                 r"^(?:PHAN|PART|SECTION)\s+"
                 r"(?:[IVXLCDM]+|\d+)(?:[. :)–—-]|$)",
@@ -454,18 +471,12 @@ def following_anchored_options(
             line,
         )
 
-        if (
-            not matches
-            or line[:matches[0].start()].strip()
-        ):
-
+        if not matches or line[:matches[0].start()].strip():
             if expected != "A":
                 return False
-
             continue
 
         for i, match in enumerate(matches):
-
             label = unicodedata.normalize(
                 "NFKC",
                 match.group(1) or match.group(2),
@@ -491,6 +502,83 @@ def following_anchored_options(
     return False
 
 
+def _numbered_boundary(
+    current: dict,
+    header: re.Match,
+    lines: list[str],
+    index: int,
+    page_number: int,
+    previous_blank: bool,
+) -> tuple[bool, bool]:
+    """Return (accept, review) for an observed numbered boundary."""
+
+    number = int(header.group(1))
+    previous = current["number"]
+
+    sequential = number == previous + 1
+    new_page = page_number != current["page_number"]
+    separated = previous_blank or new_page
+
+    choices = current["options"]
+
+    complete = (
+        len(choices) >= 2
+        and [c["label"] for c in choices]
+        == list("ABCDEFGH"[:len(choices)])
+        and all(c["text"].strip() for c in choices)
+    )
+
+    bare_style = current.get("header_style") == "numbered"
+
+    # A numbered line inside an unfinished explicit question
+    # can be a list item, not another question.
+    if not complete:
+        if (
+            bare_style
+            and not choices
+            and sequential
+            and separated
+        ):
+            return True, True
+
+        return False, sequential or (bare_style and separated)
+
+    if number <= previous and not (
+        number == 1 and new_page
+    ):
+        return False, False
+
+    stem, inline = _inline_options(
+        header.group(2).strip()
+    )
+
+    inline_run = bool(
+        stem
+        and len(inline) >= 2
+        and all(c["text"] for c in inline)
+    )
+
+    has_choices = (
+        inline_run
+        or following_anchored_options(lines, index)
+    )
+
+    # Preserve the observed number, even if it is nonconsecutive.
+    if has_choices:
+        return True, not sequential or not bare_style
+
+    # Retain legacy sequential numbering when supported
+    # by numbering style or document separation.
+    if sequential and (bare_style or separated):
+        return True, True
+
+    if number == 1 and new_page:
+        return True, True
+
+    # Weak boundary: preserve content in the existing question.
+    return False, True
+
+
 def _starts_complete_option_restart(
     lines: list[str],
     start: int,
@@ -500,7 +588,6 @@ def _starts_complete_option_restart(
     expected = ord("A")
 
     for raw in lines[start:start + 5]:
-
         line = _clean_line(raw)
 
         if not line or _is_noise(line):
@@ -510,21 +597,14 @@ def _starts_complete_option_restart(
             return False
 
         label = chr(expected)
-
-        before, inline = _inline_options(
-            line,
-            label,
-        )
+        before, inline = _inline_options(line, label)
 
         if inline and not before:
-
             seen = [
                 choice["label"]
                 for choice in inline
             ]
-
         else:
-
             single = _match_option(line)
 
             if single is None or single[0] != label:
@@ -534,10 +614,7 @@ def _starts_complete_option_restart(
 
         expected_labels = [
             chr(value)
-            for value in range(
-                expected,
-                expected + len(seen),
-            )
+            for value in range(expected, expected + len(seen))
         ]
 
         if seen != expected_labels:
@@ -555,7 +632,6 @@ def _starts_complete_option_restart(
 
 
 def _new_section(start: str) -> dict:
-
     start = re.sub(
         r"^\s*#{1,6}\s+",
         "",
@@ -577,20 +653,16 @@ def _append_section_line(
     section: dict,
     line: str,
 ) -> None:
-
     if not section["instruction_complete"]:
-
         section["instruction"] += "\n" + line
 
         if line.rstrip("*_ ").endswith("."):
             section["instruction_complete"] = True
 
     elif section["reading"]:
-
         section["passage"].append(line)
 
     else:
-
         section["instruction"] += "\n" + line
 
 
@@ -598,7 +670,6 @@ def _finish_question(
     item: dict,
     slug: str,
 ) -> dict:
-
     prompt = item["prompt"].strip()
     choices = item["options"]
     instruction = item["section_instruction"]
@@ -618,7 +689,6 @@ def _finish_question(
         and set(marker_labels) == set("ABCD")
         and not choices
     ):
-
         choices = [
             {
                 "label": label,
@@ -661,6 +731,7 @@ def _finish_question(
     requires_source_image = (
         recovered_missing_header
         or item.get("ambiguous_inline", False)
+        or item.get("ambiguous_numbered", False)
         or underline_identification
         or (
             "underlined" in instruction.lower()
@@ -742,7 +813,12 @@ def _finish_question(
                 "Có nhiều cách phân tách nhãn lựa chọn; "
                 "cần đối chiếu PDF gốc."
                 if item.get("ambiguous_inline")
-                else None
+                else (
+                    "Ranh giới câu hỏi đánh số chưa chắc chắn; "
+                    "cần đối chiếu PDF gốc."
+                    if item.get("ambiguous_numbered")
+                    else None
+                )
             )
         ),
     }
@@ -752,7 +828,6 @@ def parse_questions(
     markdown: str,
     exam_name: str,
 ) -> list[dict]:
-
     return parse_questions_by_pages(
         [markdown],
         exam_name,
@@ -768,7 +843,6 @@ def parse_questions_by_pages(
     page_texts = _strip_answer_key_pages(page_texts)
 
     groups: list[dict] = []
-
     current: dict | None = None
     current_option: dict | None = None
     section: dict | None = None
@@ -780,7 +854,6 @@ def parse_questions_by_pages(
     after_completed_options: list[str] = []
 
     def append(text: str) -> None:
-
         if current is None:
             return
 
@@ -816,7 +889,6 @@ def parse_questions_by_pages(
         label: str,
         content: str,
     ) -> None:
-
         nonlocal current_option
 
         if current is None:
@@ -850,7 +922,6 @@ def parse_questions_by_pages(
         page_texts,
         start=1,
     ):
-
         if ended:
             break
 
@@ -863,20 +934,14 @@ def parse_questions_by_pages(
         ]
 
         for line_index, raw_line in enumerate(logical_lines):
-
             line = _clean_line(raw_line)
 
             if not line:
                 previous_blank = True
                 continue
 
-            if EXAM_END.fullmatch(line):
-                ended = True
-                current = None
-                current_option = None
-                break
-
-            if line.startswith("```"):
+            # Protect code before checking document boundaries.
+            if line.startswith(CODE_FENCE):
                 in_code_fence = not in_code_fence
                 append(line)
                 continue
@@ -885,19 +950,22 @@ def parse_questions_by_pages(
                 append(line)
                 continue
 
-            if _is_noise(line):
+            if EXAM_END.fullmatch(line):
+                ended = True
+                current = None
+                current_option = None
+                break
 
+            if _is_noise(line):
                 if _content_table_separator(
                     logical_lines,
                     line_index,
                 ):
-
                     if (
                         section is not None
                         and section["collecting"]
                     ):
                         _append_section_line(section, line)
-
                     else:
                         append(line)
 
@@ -905,15 +973,19 @@ def parse_questions_by_pages(
 
                 continue
 
-            if SECTION_START.match(line):
-
+            # A directive after an empty question heading
+            # may actually be the question's own stem.
+            if SECTION_START.match(line) and not (
+                current is not None
+                and not current["prompt"]
+                and not current["options"]
+            ):
                 section = _new_section(line)
 
                 current = None
                 current_option = None
 
                 after_completed_options.clear()
-
                 previous_blank = False
 
                 continue
@@ -926,44 +998,36 @@ def parse_questions_by_pages(
                 else None
             )
 
+            boundary_review = False
+
             if numbered is not None and current is not None:
-
-                candidate = int(numbered.group(1))
-
-                next_number = (
-                    candidate == current["number"] + 1
+                accept, boundary_review = _numbered_boundary(
+                    current,
+                    numbered,
+                    logical_lines,
+                    line_index,
+                    page_number,
+                    previous_blank,
                 )
 
-                new_page = (
-                    page_number != current["page_number"]
-                )
+                if not accept:
+                    if boundary_review:
+                        current["ambiguous_numbered"] = True
 
-                if not (
-                    (
-                        next_number
-                        and (
-                            len(current["options"]) >= 2
-                            or previous_blank
-                            or new_page
-                        )
-                    )
-                    or (
-                        candidate == 1
-                        and new_page
-                        and len(current["options"]) >= 2
-                    )
-                ):
                     numbered = None
 
             header = explicit or numbered
 
             if header is not None:
-
                 if section is not None:
                     section["collecting"] = False
 
                 current = {
                     "number": int(header.group(1)),
+                    "header_style": (
+                        "explicit" if explicit else "numbered"
+                    ),
+                    "ambiguous_numbered": boundary_review,
                     "page_number": page_number,
                     "prompt": "",
                     "options": [],
@@ -982,17 +1046,13 @@ def parse_questions_by_pages(
                 }
 
                 groups.append(current)
-
                 current_option = None
-
                 after_completed_options.clear()
 
                 prompt, inline = _inline_options(
                     header.group(2).strip()
                 )
 
-                # Competing option boundaries:
-                # retain the full stem and flag for review.
                 if (
                     inline
                     and prompt
@@ -1003,6 +1063,7 @@ def parse_questions_by_pages(
                 ):
                     prompt = header.group(2).strip()
                     inline = []
+
                     current["ambiguous_inline"] = True
 
                 current["prompt"] = prompt
@@ -1014,18 +1075,12 @@ def parse_questions_by_pages(
                     )
 
                 previous_blank = False
-
                 continue
 
             if section is not None and section["collecting"]:
-
-                _append_section_line(
-                    section,
-                    line,
-                )
+                _append_section_line(section, line)
 
                 previous_blank = False
-
                 continue
 
             if current is None:
@@ -1037,13 +1092,11 @@ def parse_questions_by_pages(
                 in current["section_instruction"].lower()
                 and REFERENCE_MARKER_LINE.fullmatch(line)
             ):
-
                 current["reference_labels"].extend(
                     line.split()
                 )
 
                 previous_blank = False
-
                 continue
 
             if (
@@ -1057,7 +1110,6 @@ def parse_questions_by_pages(
                     line_index,
                 )
             ):
-
                 old = current
                 d_choice = old["options"][-1]
 
@@ -1088,18 +1140,17 @@ def parse_questions_by_pages(
 
                 if (
                     next_headers
-                    and int(next_headers[0].group(1))
-                    == next_number
+                    and int(next_headers[0].group(1)) == next_number
                 ):
-
                     d_choice["text"] += trailing
 
                 else:
-
                     current = {
                         "number": next_number,
                         "page_number": page_number,
-                        "prompt": "\n".join(after_completed_options),
+                        "prompt": "\n".join(
+                            after_completed_options
+                        ),
                         "options": [],
                         "uncertain": True,
                         "recovered_missing_header": True,
@@ -1111,7 +1162,6 @@ def parse_questions_by_pages(
                     }
 
                     groups.append(current)
-
                     current_option = None
 
                 after_completed_options.clear()
@@ -1125,8 +1175,6 @@ def parse_questions_by_pages(
                 next_label,
             )
 
-            # The same ambiguity may occur on a continuation
-            # line of a question, not only in its header.
             if (
                 inline
                 and before
@@ -1136,17 +1184,14 @@ def parse_questions_by_pages(
                     line_index,
                 )
             ):
-
                 current["ambiguous_inline"] = True
 
                 append(line)
-
                 previous_blank = False
 
                 continue
 
             if inline:
-
                 if before:
                     append(before)
 
@@ -1157,28 +1202,24 @@ def parse_questions_by_pages(
                     )
 
                 previous_blank = False
-
                 continue
 
             option = _match_option(line)
 
             if option:
                 add_option(*option)
-
             else:
                 append(line)
 
             previous_blank = False
 
     if not groups:
-
         # Preserve the existing fallback for pages
         # without recognizable question headings.
         for page_number, page_text in enumerate(
             page_texts,
             start=1,
         ):
-
             lines = [
                 _clean_line(value)
                 for value in (page_text or "").splitlines()
@@ -1193,19 +1234,14 @@ def parse_questions_by_pages(
                 )
             ]
 
-            if (
-                not lines
-                or sum(map(len, lines)) < 20
-            ):
+            if not lines or sum(map(len, lines)) < 20:
                 continue
 
             prompt_parts: list[str] = []
             recovered: list[dict[str, str]] = []
-
             last_option: dict[str, str] | None = None
 
             for line in lines:
-
                 next_label = chr(
                     ord("A") + len(recovered)
                 )
@@ -1216,12 +1252,9 @@ def parse_questions_by_pages(
                 )
 
                 if inline:
-
                     if before:
-
                         if last_option is None:
                             prompt_parts.append(before)
-
                         else:
                             last_option["text"] += (
                                 "\n" + before
@@ -1238,7 +1271,6 @@ def parse_questions_by_pages(
                     choice["label"] == option[0]
                     for choice in recovered
                 ):
-
                     last_option = {
                         "label": option[0],
                         "text": option[1],
@@ -1247,13 +1279,9 @@ def parse_questions_by_pages(
                     recovered.append(last_option)
 
                 elif last_option is not None:
-
-                    last_option["text"] += (
-                        "\n" + line
-                    )
+                    last_option["text"] += "\n" + line
 
                 else:
-
                     prompt_parts.append(line)
 
             if sum(map(len, prompt_parts)) < 20:
