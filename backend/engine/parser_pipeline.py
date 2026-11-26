@@ -37,6 +37,10 @@ from .parser_shared_context import (
 
 from .parser_markup import prepare_markup
 
+from .parser_global_options import (
+    recover_global_option_boundaries,
+)
+
 
 MARKER = LAYOUT_MARKER
 
@@ -239,6 +243,7 @@ def _normalize_option_layout(
     in_question = False
 
     for page_index, page in enumerate(pages):
+
         lines = []
         active = []
 
@@ -346,8 +351,10 @@ def _text(blocks: list[dict]) -> str:
 def parse_text_questions(
     pages: list[str],
     exam_name: str,
+    *,
+    option_repairs: list[dict] | None = None,
 ) -> list[dict]:
-    """Parse structure without interpreting protected HTML tables."""
+    """Parse structure, restore markup, and recover observed option gaps."""
 
     markup = prepare_markup(
         pages,
@@ -360,9 +367,19 @@ def parse_text_questions(
         exam_name,
     )
 
-    return markup.restore_questions(
+    questions = markup.restore_questions(
         questions
     )
+
+    repairs = recover_global_option_boundaries(
+        questions,
+        pages,
+    )
+
+    if option_repairs is not None:
+        option_repairs.extend(repairs)
+
+    return questions
 
 
 def _parse_text_questions(
@@ -393,6 +410,7 @@ def _parse_text_questions(
     in_code = False
 
     for index, page in enumerate(pages):
+
         for line_index, line in enumerate(
             page.splitlines()
         ):
@@ -435,6 +453,7 @@ def _parse_text_questions(
     result = []
 
     for heading, segment, context in segments:
+
         text = [
             "\n".join(lines)
             for lines in segment
@@ -470,6 +489,7 @@ def _parse_text_questions(
             )
 
         for question in questions:
+
             if heading:
                 question["section_instruction"] = "\n".join(
                     part
@@ -515,7 +535,9 @@ def _parse_text_questions(
 def _review_unresolved_media(
     questions: list[dict],
 ) -> None:
+
     for question in questions:
+
         text = (
             _text(question.get("question_content", []))
             + "\n"
@@ -558,6 +580,7 @@ def _review_uncertain_scan(
             stream=pdf,
             filetype="pdf",
         ) as document:
+
             scanned = {
                 index
                 for index, page in enumerate(document, 1)
@@ -572,6 +595,7 @@ def _review_uncertain_scan(
         return
 
     for question in questions:
+
         if question.get("page_number") not in scanned:
             continue
 
@@ -602,6 +626,7 @@ def _review_uncertain_scan(
         )
 
         if suspicious:
+
             question["parse_fallback"] = True
 
             question["requires_source_image"] = True
@@ -656,9 +681,12 @@ def parse_pdf_questions(
 
     started = time.perf_counter()
 
+    global_option_repairs: list[dict] = []
+
     questions = parse_text_questions(
         normalized,
         exam_name,
+        option_repairs=global_option_repairs,
     )
 
     final_choices = reconcile_pronunciation_choices(
@@ -695,7 +723,9 @@ def parse_pdf_questions(
     )
 
     if embed_context:
+
         for question in questions:
+
             context = [
                 question.get(key, "")
                 for key in (
@@ -727,6 +757,7 @@ def parse_pdf_questions(
             ],
             "pdf_fidelity_repairs": fidelity_dicts,
             "normalized_repairs": repairs,
+            "global_option_repairs": global_option_repairs,
             "final_choice_repairs": final_choices,
             "verified_correction_questions": verified,
             **structure_review,
