@@ -35,6 +35,8 @@ from .parser_shared_context import (
     attach_context,
 )
 
+from .parser_markup import prepare_markup
+
 
 MARKER = LAYOUT_MARKER
 
@@ -98,9 +100,6 @@ def _split_option_line(line: str) -> list[str]:
         for i, m in enumerate(matches)
     ]
 
-    # Keep an explicit final label when its content wraps.
-    # Require a strong anchored run.
-    # Never invent a missing label.
     if not all(parts) and not (
         not prefix
         and len(parts) >= 3
@@ -205,6 +204,26 @@ def _normalize_comma_runs(
 def normalize_option_layout(
     pages: list[str],
 ) -> list[str]:
+    """Normalize structure while preserving atomic markup content."""
+
+    markup = prepare_markup(
+        pages,
+        _is_numbered_section,
+    )
+
+    normalized = _normalize_option_layout(
+        markup.pages
+    )
+
+    return [
+        markup.restore(page)
+        for page in normalized
+    ]
+
+
+def _normalize_option_layout(
+    pages: list[str],
+) -> list[str]:
     """Normalize observed markers without changing page boundaries."""
 
     pages = _join_split_question_headings(pages)
@@ -228,7 +247,6 @@ def normalize_option_layout(
         for index, line in enumerate(raw_lines):
 
             if (page_index, index) in plan.protected:
-                # Preserve confirmed shared-context content.
                 parts = [line]
                 allowed = False
                 in_question = False
@@ -329,9 +347,30 @@ def parse_text_questions(
     pages: list[str],
     exam_name: str,
 ) -> list[dict]:
+    """Parse structure without interpreting protected HTML tables."""
+
+    markup = prepare_markup(
+        pages,
+        _is_numbered_section,
+        stop_at_end=True,
+    )
+
+    questions = _parse_text_questions(
+        markup.pages,
+        exam_name,
+    )
+
+    return markup.restore_questions(
+        questions
+    )
+
+
+def _parse_text_questions(
+    pages: list[str],
+    exam_name: str,
+) -> list[dict]:
     """Respect section boundaries and retain physical page numbers."""
 
-    # Apply the answer-key boundary globally.
     pages = _strip_answer_key_pages(pages)
 
     plan = locate_contexts(
@@ -360,8 +399,6 @@ def parse_text_questions(
             position = (index, line_index)
 
             if position in plan.headings:
-                # Start an independent question segment,
-                # retaining the enclosing numbered section.
                 segments.append(
                     (
                         heading,
@@ -373,8 +410,6 @@ def parse_text_questions(
                 continue
 
             if position in plan.protected:
-                # The original content is retained
-                # in the confirmed context object.
                 continue
 
             if line.strip().startswith(CODE_FENCE):
@@ -421,8 +456,6 @@ def parse_text_questions(
                 for line in page.splitlines()
             )
         ):
-            # Document metadata before a numbered
-            # section is not a question.
             continue
 
         questions = parse_questions_by_pages(
@@ -453,8 +486,6 @@ def parse_text_questions(
             if UNSUPPORTED_SECTION.search(
                 _heading_text(heading)
             ):
-                # Preserve unsupported question statements.
-                # Do not infer their answers.
                 for option in question["mcp_options"]:
                     question["question_content"].append({
                         "type": "text",
