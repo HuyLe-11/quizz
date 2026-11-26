@@ -1,4 +1,4 @@
-"""Locate explicit, bounded shared-context blocks before question parsing."""
+"""Locate shared context before question parsing without guessing answers."""
 from __future__ import annotations
 
 import re
@@ -9,12 +9,14 @@ from .quiz_parser import (
     CODE_FENCE,
     QUESTION_START,
     NUMBERED_START,
+    SECTION_START,
     EXAM_END,
     PAGE_NOISE,
     _clean_line,
     _normalize_heading,
     _is_answer_key_heading,
     _inline_options,
+    _match_option,
     following_anchored_options,
 )
 
@@ -34,13 +36,51 @@ _RANGE_HEADING = re.compile(
     r"(\d{1,4})[.:]?"
 )
 
+_VI_OBJECT = (
+    r"(?:BANG(?: SO LIEU| DU LIEU)?|DU KIEN|THONG TIN|"
+    r"DOAN VAN|DOAN TRICH|VAN BAN|HINH(?: VE| ANH)?|"
+    r"BIEU DO|DO THI|SO DO|TINH HUONG|DOAN MA|"
+    r"DOAN CHUONG TRINH|TAI LIEU|NOI DUNG)"
+)
+
+_EN_OBJECT = (
+    r"(?:TABLE|DATA|INFORMATION|PASSAGE|TEXT|EXTRACT|"
+    r"FIGURE|IMAGE|DIAGRAM|CHART|GRAPH|SCENARIO|CODE(?: SNIPPET)?)"
+)
+
+_IMPLICIT_VI = re.compile(
+    r"(?:DUA VAO|CAN CU VAO|SU DUNG|DOC|QUAN SAT|XET) "
+    + _VI_OBJECT
+    + r"(?P<following> SAU(?: DAY)?)?"
+    r"(?P<answer> (?:VA|DE) TRA LOI "
+    r"(?:CAC )?CAU HOI(?: SAU(?: DAY)?)?)?[.:]?"
+)
+
+_IMPLICIT_EN = re.compile(
+    r"(?:USE|READ|REFER TO|CONSIDER|BASED ON) THE "
+    r"(?P<following>FOLLOWING )?"
+    + _EN_OBJECT
+    + r"(?P<answer> (?:AND|TO) ANSWER "
+    r"(?:THE )?(?:FOLLOWING )?QUESTIONS?)?[.:]?"
+)
+
+_REFERENCE = re.compile(
+    r"^(?:(?:DUA VAO|CAN CU VAO|THEO|SU DUNG) "
+    + _VI_OBJECT
+    + r" (?:O )?TREN"
+    r"|(?:BASED ON|ACCORDING TO|USING|REFER TO) THE "
+    + _EN_OBJECT
+    + r" ABOVE)(?:\b|$)"
+)
+
+
 Position = tuple[int, int]
 
 
 @dataclass(frozen=True)
 class ScopedContext:
     start: int
-    end: int
+    end: int | None
     instruction: str
     passage: str
     numbered_start: bool
@@ -64,29 +104,101 @@ def question_range(line: str) -> tuple[int, int] | None:
 
     first, last = map(int, match.groups())
 
-    return (first, last) if 0 < first < last else None
+    return (
+        (first, last)
+        if 0 < first < last
+        else None
+    )
+
+
+def implicit_context_heading(line: str) -> bool:
+    """Match standalone directives, preserving legacy reading behavior."""
+
+    normalized = _normalize_heading(line)
+
+    match = (
+        _IMPLICIT_VI.fullmatch(normalized)
+        or _IMPLICIT_EN.fullmatch(normalized)
+    )
+
+    if not match:
+        return False
+
+    if not (
+        match.group("following")
+        or match.group("answer")
+    ):
+        return False
+
+    # Existing unbounded reading directives
+    # remain compatible.
+    if (
+        SECTION_START.match(_clean_line(line))
+        and not match.group("answer")
+    ):
+        return False
+
+    return True
 
 
 def locate_contexts(
     pages: list[str],
     is_section: Callable[[str], bool],
 ) -> ContextPlan:
-    """Protect only blocks followed by an observed first question.
-
-    Page/line positions are local to the supplied page strings.
-    Fenced data is opaque. Unconfirmed blocks are not removed
-    or reassigned.
-    """
+    """Protect only blocks followed by an observed first question."""
 
     headings: dict[Position, ScopedContext] = {}
     protected: set[Position] = set()
 
-    pending: tuple[Position, int, int, str] | None = None
+    pending: tuple[
+        Position,
+        int | None,
+        int | None,
+        str,
+    ] | None = None
 
     body: list[str] = []
     positions: list[Position] = []
 
     in_code = False
+    active_question = False
+
+    labels: list[str] = []
+
+    def observe(
+        line: str,
+        header: re.Match | None,
+    ) -> None:
+        nonlocal active_question, labels
+
+        if header is not None:
+            active_question = True
+            labels = []
+
+            _, inline = _inline_options(
+                header.group(2)
+            )
+
+        elif active_question and len(labels) <= 8:
+            _, inline = _inline_options(
+                line,
+                chr(ord("A") + len(labels)),
+            )
+
+            if not inline:
+                choice = _match_option(line)
+
+                if choice and choice[1]:
+                    labels.append(choice[0])
+
+        else:
+            return
+
+        labels.extend(
+            c["label"]
+            for c in inline
+            if c["text"]
+        )
 
     for page_index, page in enumerate(pages):
         lines = page.splitlines()
@@ -116,10 +228,32 @@ def locate_contexts(
 
             bounds = question_range(line)
 
-            if bounds is not None:
+            complete = (
+                len(labels) >= 2
+                and labels
+                == list("ABCDEFGH"[:len(labels)])
+            )
+
+            implicit_candidate = (
+                implicit_context_heading(line)
+                and (
+                    pending is not None
+                    or not active_question
+                    or complete
+                )
+            )
+
+            if bounds is not None or implicit_candidate:
+                first, last = (
+                    bounds
+                    if bounds is not None
+                    else (None, None)
+                )
+
                 pending = (
                     pos,
-                    *bounds,
+                    first,
+                    last,
                     raw.strip(),
                 )
 
@@ -128,14 +262,21 @@ def locate_contexts(
 
                 continue
 
-            if is_section(line):
+            section_boundary = is_section(line)
+
+            if section_boundary or (
+                pending is not None
+                and pending[1] is None
+                and SECTION_START.match(line)
+            ):
                 pending = None
                 body = []
                 positions = []
 
-                continue
+                if section_boundary:
+                    active_question = False
+                    labels = []
 
-            if pending is None:
                 continue
 
             explicit = QUESTION_START.match(line)
@@ -145,6 +286,14 @@ def locate_contexts(
                 if not explicit
                 else None
             )
+
+            if pending is None:
+                observe(
+                    line,
+                    explicit or numbered,
+                )
+
+                continue
 
             first = pending[1]
 
@@ -171,18 +320,24 @@ def locate_contexts(
             header = explicit or numbered
 
             if header:
-                # No silent attachment to a later
-                # or unrelated question.
-                passage = "\n".join(body).strip("\n")
+                number = int(header.group(1))
+
+                passage = "\n".join(
+                    body
+                ).strip("\n")
 
                 if (
-                    int(header.group(1)) == first
+                    number > 0
+                    and (
+                        first is None
+                        or number == first
+                    )
                     and passage.strip()
                 ):
-                    origin, start, end, instruction = pending
+                    origin, _, end, instruction = pending
 
                     headings[origin] = ScopedContext(
-                        start,
+                        number,
                         end,
                         instruction,
                         passage,
@@ -190,6 +345,8 @@ def locate_contexts(
                     )
 
                     protected.update(positions)
+
+                observe(line, header)
 
                 pending = None
                 body = []
@@ -208,22 +365,81 @@ def locate_contexts(
     )
 
 
+def _mark_review(
+    question: dict,
+    warning: str,
+) -> None:
+    question["parse_fallback"] = True
+    question["requires_source_image"] = True
+
+    existing = question.get(
+        "parser_warning"
+    ) or ""
+
+    if warning not in existing:
+        question["parser_warning"] = " ".join(
+            part
+            for part in (
+                existing,
+                warning,
+            )
+            if part
+        )
+
+
+def _references_context(question: dict) -> bool:
+    blocks = question.get(
+        "question_content"
+    ) or []
+
+    if not blocks:
+        return False
+
+    first = str(
+        blocks[0].get("value", "")
+    ).splitlines()
+
+    return bool(
+        first
+        and _REFERENCE.match(
+            _normalize_heading(first[0])
+        )
+    )
+
+
 def attach_context(
     questions: list[dict],
     context: ScopedContext,
 ) -> None:
-    """Apply only to one ascending run; never resume after leaving it."""
+    """Attach within a declared range, or a conservative implicit run."""
 
     previous = context.start - 1
+
+    implicit = context.end is None
 
     for question in questions:
         number = question["question_id"]
 
+        first = previous == context.start - 1
+
         if (
-            not context.start <= number <= context.end
+            number < context.start
+            or (
+                context.end is not None
+                and number > context.end
+            )
             or number <= previous
             or question.get("section_instruction")
             or question.get("shared_passage")
+        ):
+            break
+
+        if implicit and (
+            number != previous + 1
+            or (
+                not first
+                and not _references_context(question)
+            )
         ):
             break
 
@@ -231,28 +447,22 @@ def attach_context(
             context.instruction
         )
 
-        question["shared_passage"] = context.passage
+        question["shared_passage"] = (
+            context.passage
+        )
 
-        if (
-            context.numbered_start
-            and previous == context.start - 1
-        ):
-            question["parse_fallback"] = True
-
-            question["requires_source_image"] = True
-
-            warning = (
-                "Ranh giới dữ kiện chung chưa chắc chắn; "
-                "cần đối chiếu PDF gốc."
+        if implicit:
+            _mark_review(
+                question,
+                "Phạm vi dữ kiện chung không ghi rõ; "
+                "cần đối chiếu PDF gốc.",
             )
 
-            question["parser_warning"] = " ".join(
-                part
-                for part in (
-                    question.get("parser_warning"),
-                    warning,
-                )
-                if part
+        elif context.numbered_start and first:
+            _mark_review(
+                question,
+                "Ranh giới dữ kiện chung chưa chắc chắn; "
+                "cần đối chiếu PDF gốc.",
             )
 
         previous = number
