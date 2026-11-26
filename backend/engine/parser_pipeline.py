@@ -15,21 +15,20 @@ from .parser_choice_fidelity import reconcile_pronunciation_choices
 from .parser_review_flags import clear_verified_correction_warnings
 from .parser_structure_review import review_question_structure
 from .parser_format_fidelity import review_document_format
+
 from .quiz_parser import (
     QUESTION_START,
     NUMBERED_START,
     parse_questions_by_pages,
     _strip_answer_key_pages,
+    LAYOUT_MARKER,
+    following_anchored_options,
 )
 
-# Uppercase markers after whitespace:
-# never treat the h. in km/h. as H.
-# Support ASCII and fullwidth option markers.
-MARKER = re.compile(
-    r"(?<!\S)(?:\*\*|__)?"
-    r"(?:[（(]([A-HＡ-Ｈ])[）)]|([A-HＡ-Ｈ])[.):,．）：，])"
-    r"(?:\*\*|__)?[ \t]*"
-)
+from .ocr_option_recovery import outside_inline_matches
+
+
+MARKER = LAYOUT_MARKER
 
 SECTION_HEADING = re.compile(
     r"^(?:(?:PHAN|PART|SECTION)\s+"
@@ -60,7 +59,10 @@ def _consecutive(labels: list[str]) -> bool:
 
 
 def _split_option_line(line: str) -> list[str]:
-    matches = list(MARKER.finditer(line))
+    matches = outside_inline_matches(
+        MARKER,
+        line,
+    )
 
     labels = [
         _marker_label(m)
@@ -88,10 +90,6 @@ def _split_option_line(line: str) -> list[str]:
         for i, m in enumerate(matches)
     ]
 
-    # Keep an explicit final label even when its
-    # content wraps to the next line or page.
-    # Require a strong anchored run.
-    # Never invent a missing label.
     if not all(parts) and not (
         not prefix
         and len(parts) >= 3
@@ -109,7 +107,10 @@ def _split_option_line(line: str) -> list[str]:
 
 
 def _standalone_marker(line: str):
-    matches = list(MARKER.finditer(line))
+    matches = outside_inline_matches(
+        MARKER,
+        line,
+    )
 
     if len(matches) != 1:
         return None
@@ -133,7 +134,6 @@ def _normalize_comma_runs(
     """Repair comma labels only in a contiguous A-starting option run."""
 
     output = list(lines)
-
     i = 0
 
     while i < len(lines):
@@ -152,7 +152,6 @@ def _normalize_comma_runs(
             continue
 
         run = [first]
-
         j = i + 1
 
         while (
@@ -169,7 +168,6 @@ def _normalize_comma_runs(
                 break
 
             run.append(item)
-
             j += 1
 
         if (
@@ -181,7 +179,6 @@ def _normalize_comma_runs(
                 content,
                 comma,
             ) in enumerate(run, i):
-
                 if comma:
                     output[k] = f"{label}. {content}"
 
@@ -204,23 +201,20 @@ def normalize_option_layout(
         lines = []
         active = []
 
-        for line in page.splitlines():
+        raw_lines = page.splitlines()
 
+        for index, line in enumerate(raw_lines):
             if line.strip().startswith("```"):
                 in_code = not in_code
 
                 parts = [line]
-
                 allowed = False
 
             elif in_code:
-
                 parts = [line]
-
                 allowed = False
 
             else:
-
                 if SECTION_HEADING.match(
                     _heading_text(line)
                 ):
@@ -233,6 +227,21 @@ def normalize_option_layout(
                     in_question = True
 
                 parts = _split_option_line(line)
+
+                # Do not irreversibly split a question
+                # header if a separate option run exists.
+                if (
+                    len(parts) > 1
+                    and (
+                        QUESTION_START.match(parts[0])
+                        or NUMBERED_START.match(parts[0])
+                    )
+                    and following_anchored_options(
+                        raw_lines,
+                        index,
+                    )
+                ):
+                    parts = [line]
 
                 allowed = in_question
 
@@ -268,8 +277,7 @@ def _heading_text(line: str) -> str:
     )
 
     return "".join(
-        char
-        for char in value
+        char for char in value
         if not unicodedata.combining(char)
     ).upper()
 
@@ -285,10 +293,8 @@ def parse_text_questions(
     pages: list[str],
     exam_name: str,
 ) -> list[dict]:
-    """Respect numbered section boundaries while retaining physical page numbers."""
+    """Respect section boundaries and retain physical page numbers."""
 
-    # Apply answer-key boundary globally
-    # before splitting into sections.
     pages = _strip_answer_key_pages(pages)
 
     segments: list[tuple[str, list[list[str]]]] = [
@@ -298,9 +304,7 @@ def parse_text_questions(
     in_code = False
 
     for index, page in enumerate(pages):
-
         for line in page.splitlines():
-
             if line.strip().startswith("```"):
                 in_code = not in_code
 
@@ -318,13 +322,11 @@ def parse_text_questions(
                 )
 
             else:
-
                 segments[-1][1][index].append(line)
 
     result = []
 
     for heading, segment in segments:
-
         text = [
             "\n".join(lines)
             for lines in segment
@@ -346,8 +348,6 @@ def parse_text_questions(
                 for line in page.splitlines()
             )
         ):
-            # Document metadata before a numbered
-            # section is not a question.
             continue
 
         questions = parse_questions_by_pages(
@@ -356,9 +356,7 @@ def parse_text_questions(
         )
 
         for question in questions:
-
             if heading:
-
                 question["section_instruction"] = "\n".join(
                     part
                     for part in (
@@ -374,13 +372,9 @@ def parse_text_questions(
             if UNSUPPORTED_SECTION.search(
                 _heading_text(heading)
             ):
-                # The current parser contract does not
-                # support per-statement true/false.
-                # Preserve statements instead of
-                # inventing answers.
-
+                # Preserve unsupported question statements.
+                # Do not infer their answers.
                 for option in question["mcp_options"]:
-
                     question["question_content"].append({
                         "type": "text",
                         "value": (
@@ -409,24 +403,15 @@ def parse_text_questions(
 def _review_unresolved_media(
     questions: list[dict],
 ) -> None:
-
     for question in questions:
-
         text = (
-            _text(
-                question.get(
-                    "question_content",
-                    [],
-                )
-            )
+            _text(question.get("question_content", []))
             + "\n"
             + question.get("shared_passage", "")
         )
 
         text += "\n" + "\n".join(
-            _text(
-                option.get("content", [])
-            )
+            _text(option.get("content", []))
             for option in question.get(
                 "mcp_options",
                 [],
@@ -440,11 +425,9 @@ def _review_unresolved_media(
             re.I,
         ):
             question["parse_fallback"] = True
-
             question["requires_source_image"] = True
 
             if not question.get("parser_warning"):
-
                 question["parser_warning"] = (
                     "Ảnh OCR chưa có đường dẫn lưu trữ ổn định; "
                     "cần xem PDF gốc."
@@ -458,12 +441,10 @@ def _review_uncertain_scan(
     """Flag suspicious truncation without inventing missing content."""
 
     try:
-
         with pymupdf.open(
             stream=pdf,
             filetype="pdf",
         ) as document:
-
             scanned = {
                 index
                 for index, page in enumerate(document, 1)
@@ -478,18 +459,12 @@ def _review_uncertain_scan(
         return
 
     for question in questions:
-
         if question.get("page_number") not in scanned:
             continue
 
         options = [
-            _text(
-                option.get("content", [])
-            )
-            for option in question.get(
-                "mcp_options",
-                [],
-            )
+            _text(option.get("content", []))
+            for option in question.get("mcp_options", [])
         ]
 
         if len(options) < 3:
@@ -514,9 +489,7 @@ def _review_uncertain_scan(
         )
 
         if suspicious:
-
             question["parse_fallback"] = True
-
             question["requires_source_image"] = True
 
             question.setdefault(
@@ -525,7 +498,6 @@ def _review_uncertain_scan(
             )
 
             if not question["parser_warning"]:
-
                 question["parser_warning"] = (
                     "OCR có thể thiếu dòng ở một lựa chọn; "
                     "cần đối chiếu PDF gốc."
@@ -539,12 +511,7 @@ def parse_pdf_questions(
     *,
     embed_context: bool = True,
 ) -> dict[str, Any]:
-    """Apply evidence-based repairs; keep original OCR and never infer answers.
-
-    The main API embeds shared context in existing content blocks
-    because SQLite has no separate passage column.
-    Preview renders the same context separately.
-    """
+    """Apply evidence-based repairs without changing original OCR data."""
 
     original = list(raw_page_texts)
 
@@ -614,9 +581,7 @@ def parse_pdf_questions(
     )
 
     if embed_context:
-
         for question in questions:
-
             context = [
                 question.get(key, "")
                 for key in (
