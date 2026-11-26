@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
+from collections import Counter
 from typing import Any
 
 import pymupdf
@@ -41,6 +42,10 @@ from .parser_global_options import (
     recover_global_option_boundaries,
 )
 
+from .parser_question_identity import (
+    plan_question_identities,
+)
+
 
 MARKER = LAYOUT_MARKER
 
@@ -73,10 +78,7 @@ def _consecutive(labels: list[str]) -> bool:
 
 
 def _split_option_line(line: str) -> list[str]:
-    matches = outside_inline_matches(
-        MARKER,
-        line,
-    )
+    matches = outside_inline_matches(MARKER, line)
 
     labels = [
         _marker_label(m)
@@ -121,10 +123,7 @@ def _split_option_line(line: str) -> list[str]:
 
 
 def _standalone_marker(line: str):
-    matches = outside_inline_matches(
-        MARKER,
-        line,
-    )
+    matches = outside_inline_matches(MARKER, line)
 
     if len(matches) != 1:
         return None
@@ -148,7 +147,6 @@ def _normalize_comma_runs(
     """Repair comma labels only in a contiguous A-starting option run."""
 
     output = list(lines)
-
     i = 0
 
     while i < len(lines):
@@ -167,7 +165,6 @@ def _normalize_comma_runs(
             continue
 
         run = [first]
-
         j = i + 1
 
         while (
@@ -184,7 +181,6 @@ def _normalize_comma_runs(
                 break
 
             run.append(item)
-
             j += 1
 
         if (
@@ -238,15 +234,12 @@ def _normalize_option_layout(
     )
 
     output = []
-
     in_code = False
     in_question = False
 
     for page_index, page in enumerate(pages):
-
         lines = []
         active = []
-
         raw_lines = page.splitlines()
 
         for index, line in enumerate(raw_lines):
@@ -258,7 +251,6 @@ def _normalize_option_layout(
 
             elif line.strip().startswith(CODE_FENCE):
                 in_code = not in_code
-
                 parts = [line]
                 allowed = False
 
@@ -296,17 +288,11 @@ def _normalize_option_layout(
                 allowed = in_question
 
             lines.extend(parts)
-
-            active.extend(
-                [allowed] * len(parts)
-            )
+            active.extend([allowed] * len(parts))
 
         output.append(
             "\n".join(
-                _normalize_comma_runs(
-                    lines,
-                    active,
-                )
+                _normalize_comma_runs(lines, active)
             )
         )
 
@@ -321,10 +307,7 @@ def _heading_text(line: str) -> str:
         .replace("đ", "d")
     )
 
-    value = unicodedata.normalize(
-        "NFKD",
-        value,
-    )
+    value = unicodedata.normalize("NFKD", value)
 
     return "".join(
         char
@@ -335,9 +318,7 @@ def _heading_text(line: str) -> str:
 
 def _is_numbered_section(line: str) -> bool:
     return bool(
-        SECTION_HEADING.match(
-            _heading_text(line)
-        )
+        SECTION_HEADING.match(_heading_text(line))
     )
 
 
@@ -386,7 +367,7 @@ def _parse_text_questions(
     pages: list[str],
     exam_name: str,
 ) -> list[dict]:
-    """Respect section boundaries and retain physical page numbers."""
+    """Respect section boundaries, page numbers, and document identity."""
 
     pages = _strip_answer_key_pages(pages)
 
@@ -400,13 +381,14 @@ def _parse_text_questions(
             str,
             list[list[str]],
             ScopedContext | None,
+            int,
         ]
     ] = [
-        ("", [[] for _ in pages], None)
+        ("", [[] for _ in pages], None, 0)
     ]
 
     heading = ""
-
+    section_index = 0
     in_code = False
 
     for index, page in enumerate(pages):
@@ -422,9 +404,9 @@ def _parse_text_questions(
                         heading,
                         [[] for _ in pages],
                         plan.headings[position],
+                        section_index,
                     )
                 )
-
                 continue
 
             if position in plan.protected:
@@ -439,11 +421,14 @@ def _parse_text_questions(
             ):
                 heading = line.strip()
 
+                section_index += 1
+
                 segments.append(
                     (
                         heading,
                         [[] for _ in pages],
                         None,
+                        section_index,
                     )
                 )
 
@@ -451,18 +436,21 @@ def _parse_text_questions(
                 segments[-1][1][index].append(line)
 
     result = []
+    section_indices = []
 
-    for heading, segment, context in segments:
+    for (
+        heading,
+        segment,
+        context,
+        section_index,
+    ) in segments:
 
         text = [
             "\n".join(lines)
             for lines in segment
         ]
 
-        if not any(
-            page.strip()
-            for page in text
-        ):
+        if not any(page.strip() for page in text):
             continue
 
         if (
@@ -529,6 +517,22 @@ def _parse_text_questions(
 
         result.extend(questions)
 
+        section_indices.extend(
+            [section_index] * len(questions)
+        )
+
+    identities = plan_question_identities(
+        result,
+        section_indices,
+        allow_zero_source_number=True,
+    )
+
+    for question, identity in zip(
+        result,
+        identities,
+    ):
+        question.update(identity)
+
     return result
 
 
@@ -546,10 +550,7 @@ def _review_unresolved_media(
 
         text += "\n" + "\n".join(
             _text(option.get("content", []))
-            for option in question.get(
-                "mcp_options",
-                [],
-            )
+            for option in question.get("mcp_options", [])
         )
 
         if re.search(
@@ -559,7 +560,6 @@ def _review_unresolved_media(
             re.I,
         ):
             question["parse_fallback"] = True
-
             question["requires_source_image"] = True
 
             if not question.get("parser_warning"):
@@ -608,12 +608,7 @@ def _review_uncertain_scan(
             continue
 
         ends = [
-            bool(
-                re.search(
-                    r"[.!?…]$",
-                    option,
-                )
-            )
+            bool(re.search(r"[.!?…]$", option))
             for option in options
         ]
 
@@ -626,9 +621,7 @@ def _review_uncertain_scan(
         )
 
         if suspicious:
-
             question["parse_fallback"] = True
-
             question["requires_source_image"] = True
 
             question.setdefault(
@@ -641,6 +634,32 @@ def _review_uncertain_scan(
                     "OCR có thể thiếu dòng ở một lựa chọn; "
                     "cần đối chiếu PDF gốc."
                 )
+
+
+def identity_summary(
+    questions: list[dict],
+) -> dict:
+    counts = Counter(
+        q["composite_id"]
+        for q in questions
+    )
+
+    return {
+        "unique_composite_ids": len(counts),
+
+        "duplicate_composite_ids": sorted(
+            value
+            for value, count in counts.items()
+            if count > 1
+        ),
+
+        "section_counts": dict(
+            Counter(
+                q.get("section_index", 0)
+                for q in questions
+            )
+        ),
+    }
 
 
 def parse_pdf_questions(
@@ -671,13 +690,9 @@ def parse_pdf_questions(
         enriched,
     )
 
-    normalized = normalize_option_layout(
-        normalized
-    )
+    normalized = normalize_option_layout(normalized)
 
-    preprocess_seconds = (
-        time.perf_counter() - started
-    )
+    preprocess_seconds = time.perf_counter() - started
 
     started = time.perf_counter()
 
@@ -709,9 +724,7 @@ def parse_pdf_questions(
         questions,
     )
 
-    _review_unresolved_media(
-        questions
-    )
+    _review_unresolved_media(questions)
 
     review_document_format(
         pdf_contents,
@@ -748,25 +761,38 @@ def parse_pdf_questions(
 
     return {
         "raw_page_texts": original,
+
         "page_texts": normalized,
+
         "questions": questions,
+
         "diagnostics": {
             "recovered_headings": [
                 item.as_dict()
                 for item in recovered
             ],
+
             "pdf_fidelity_repairs": fidelity_dicts,
+
             "normalized_repairs": repairs,
+
             "global_option_repairs": global_option_repairs,
+
+            "question_identity": identity_summary(questions),
+
             "final_choice_repairs": final_choices,
+
             "verified_correction_questions": verified,
+
             **structure_review,
         },
+
         "timings": {
             "preprocess_seconds": round(
                 preprocess_seconds,
                 4,
             ),
+
             "parser_seconds": round(
                 time.perf_counter() - started,
                 4,

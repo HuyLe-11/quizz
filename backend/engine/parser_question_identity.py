@@ -8,6 +8,8 @@ from collections.abc import Sequence
 def plan_question_identities(
     questions: Sequence[dict],
     section_indices: Sequence[int],
+    *,
+    allow_zero_source_number: bool = False,
 ) -> list[dict]:
 
     if len(questions) != len(section_indices):
@@ -16,20 +18,19 @@ def plan_question_identities(
         )
 
     result = []
-
     occurrences = Counter()
-
     last_section = 0
-
     document_prefix = None
-
     seen = set()
+
+    minimum_number = (
+        0 if allow_zero_source_number else 1
+    )
 
     for index, (q, section) in enumerate(
         zip(questions, section_indices),
         1,
     ):
-
         if (
             type(section) is not int
             or section < last_section
@@ -42,13 +43,15 @@ def plan_question_identities(
 
         number = q.get("question_id")
 
-        if type(number) is not int or number < 1:
+        if (
+            type(number) is not int
+            or number < minimum_number
+        ):
             raise ValueError(
                 "Invalid source question number."
             )
 
         legacy = q.get("composite_id")
-
         suffix = f"_Q{number:02d}"
 
         if (
@@ -75,9 +78,7 @@ def plan_question_identities(
             )
 
         key = (section, number)
-
         occurrences[key] += 1
-
         occurrence = occurrences[key]
 
         candidate = (
