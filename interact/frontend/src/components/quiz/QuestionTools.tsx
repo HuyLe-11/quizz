@@ -84,7 +84,7 @@ function QuestionToolsState({
       question.question_image_url ?? null;
 
   const canDetect =
-      question.type === "mcp" &&
+      !question.response_mode && question.type === "mcp" &&
       (question.options?.length ?? 0) > 0;
 
   const hasStoredPdf =

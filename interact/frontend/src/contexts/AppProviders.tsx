@@ -18,7 +18,8 @@ import { ThemeContext, type Theme } from "./ThemeContext";
 
 import {
     checkQuestionCorrectness,
-    isQuestionAnswered,
+    isQuestionComplete,
+    canGradeQuestion,
     StatsService,
 } from "../services/stats";
 
@@ -167,6 +168,7 @@ export function QuizProvider({
         const question_results = exam.questions.map((q) => ({
             question_id: q.question_id,
             type: q.type,
+            is_graded: canGradeQuestion(q),
             is_correct: checkQuestionCorrectness(
                 q,
                 state.answers[q.question_id],
@@ -177,10 +179,11 @@ export function QuizProvider({
             question_results.filter((q) => q.is_correct).length;
 
         const total_questions = question_results.length;
+        const gradedCount = question_results.filter((q) => q.is_graded).length;
 
-        const score = total_questions
+        const score = gradedCount
             ? Math.round(
-                (100 * correct_answers_count) / total_questions,
+                (100 * correct_answers_count) / gradedCount,
             )
             : 0;
 
@@ -262,9 +265,7 @@ export function QuizProvider({
                 prevQuestion,
                 currentQuestion:
                     state.exam?.questions[state.current_index] ?? null,
-                answeredCount:
-                Object.values(state.answers)
-                    .filter(isQuestionAnswered).length,
+                answeredCount: state.exam?.questions.filter((q) => isQuestionComplete(q, state.answers[q.question_id])).length ?? 0,
             }}
         >
             {children}

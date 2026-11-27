@@ -24,6 +24,11 @@ export interface Question {
   question_record_id?: string;
   has_source_pdf?: boolean;
   type: QuestionType;
+  semantic_type?: string;
+  response_mode?: "true_false" | "review";
+  requires_review?: boolean;
+  requires_source_image?: boolean;
+  statements?: { label: string; content: string; correct_answer: boolean | null }[];
   multiple_choice: boolean;
   question: string;
   options?: Option[];
@@ -61,6 +66,7 @@ export interface Exam {
   subject_id: string;
   title: string;
   question_count: number;
+  document_context?: string;
   questions: Question[];
   source_file?: string | null;
   uploaded_at?: string | null;
@@ -125,6 +131,7 @@ export interface UserAnswer {
   question_id: number;
   selected_options?: string[];
   true_false_value?: string;
+  statement_values?: Record<string, boolean>;
   matching_selections?: Record<number, string>;
   fill_in_values?: string[];
 }
@@ -145,6 +152,7 @@ export interface QuestionResult {
   question_id: number;
   type: QuestionType;
   is_correct: boolean;
+  is_graded?: boolean;
 }
 
 export interface QuizAttempt {

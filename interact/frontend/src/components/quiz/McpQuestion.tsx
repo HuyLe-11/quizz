@@ -1,5 +1,6 @@
 import { useQuiz } from "../../contexts/QuizContext";
 import { QuestionContent } from "./QuestionContent";
+import { canGradeQuestion } from "../../services/stats";
 import type { Question } from "../../types/types";
 
 interface McpQuestionProps {
@@ -40,13 +41,13 @@ export function McpQuestion({ question }: McpQuestionProps) {
         let stateClass = "border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[var(--color-text)]";
         let letterClass = "bg-[var(--color-bg-tertiary)] text-[var(--color-text-secondary)]";
 
-        if (isSelected && !state.is_submitted) {
+        if (isSelected && (!state.is_submitted || !canGradeQuestion(question))) {
           stateClass = "border-[var(--color-primary)] bg-[var(--color-primary-light)] dark:bg-indigo-950/40 text-[var(--color-primary)] dark:text-indigo-300";
           letterClass = "bg-[var(--color-primary)] text-white";
         }
 
         // After submit logic
-        if (state.is_submitted) {
+        if (state.is_submitted && canGradeQuestion(question)) {
           const isCorrectAnswer = (question.user_confirmed_answer
             ? [question.user_confirmed_answer]
             : question.option_answer || []).includes(opt.label);

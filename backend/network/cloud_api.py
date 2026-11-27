@@ -30,6 +30,7 @@ from starlette.concurrency import run_in_threadpool
 
 try:
     from backend.cloud_pipeline import process_cloud_pdf
+    from backend.engine.parser_production_model import apply_presentation, DOCUMENT_KEY
     from backend.cloud_repository import (
         BUCKET,
         CloudRepository,
@@ -53,6 +54,7 @@ except ModuleNotFoundError as exc:
         raise
 
     from cloud_pipeline import process_cloud_pdf
+    from engine.parser_production_model import apply_presentation, DOCUMENT_KEY
     from cloud_repository import (
         BUCKET,
         CloudRepository,
@@ -475,7 +477,7 @@ def _cloud_exam_response(
     image_paths: list[str] = []
 
     for question in exam["questions"]:
-        item = _question_response(question)
+        item = apply_presentation(_question_response(question), question, exam)
         asset = question.get("asset")
 
         image_path = (
@@ -513,6 +515,7 @@ def _cloud_exam_response(
             exam.get("subject") or "uploaded"
         ),
         "title": exam["name"],
+        "document_context": (exam.get("extra") or {}).get(DOCUMENT_KEY, ""),
         "question_count": len(questions),
         "questions": questions,
         "source_file": exam.get("source_file"),

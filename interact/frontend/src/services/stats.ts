@@ -19,6 +19,7 @@ export function isQuestionAnswered(
   return (
       (answer.selected_options?.length ?? 0) > 0 ||
       !!answer.true_false_value ||
+      Object.values(answer.statement_values ?? {}).some((v) => typeof v === "boolean") ||
       Object.values(answer.matching_selections ?? {}).some(Boolean) ||
       (answer.fill_in_values ?? []).some(
           (value) => value.trim() !== "",
@@ -26,12 +27,47 @@ export function isQuestionAnswered(
   );
 }
 
+export function isQuestionComplete(question: Question, answer: UserAnswer | undefined): boolean {
+  if (question.response_mode === "review") return false;
+  if (question.response_mode === "true_false") {
+    const statements = question.statements ?? [];
+    return statements.length > 0 && statements.every((s) => typeof answer?.statement_values?.[s.label] === "boolean");
+  }
+  return isQuestionAnswered(answer);
+}
+
+export function canGradeQuestion(question: Question): boolean {
+  if (question.response_mode === "review") return false;
+  if (question.response_mode === "true_false") {
+    const statements = question.statements ?? [];
+    return statements.length > 0 && statements.every((s) => typeof s.correct_answer === "boolean");
+  }
+  switch (question.type) {
+    case "mcp": return !!question.user_confirmed_answer || (question.option_answer?.length ?? 0) > 0;
+    case "true_false_ng": return !!question.option_answer?.[0];
+    case "fill_in": return (question.fill_in_answers ?? []).some((x) => x.trim() !== "");
+    case "matching": {
+      const matches = (question.matches ?? []).filter((m) => m.description);
+      return matches.length > 0 && matches.every((m) => !!m.answer);
+    }
+    default: return false;
+  }
+}
+
+export function hasGradedResults(attempt: QuizAttempt): boolean {
+  return (attempt.question_results ?? []).some((r) => r.is_graded !== false);
+}
+
 export function checkQuestionCorrectness(
     question: Question,
     answer: UserAnswer | undefined,
 ): boolean {
-  if (!isQuestionAnswered(answer) || !answer) {
+  if (!canGradeQuestion(question) || !isQuestionComplete(question, answer) || !answer) {
     return false;
+  }
+
+  if (question.response_mode === "true_false") {
+    return (question.statements ?? []).every((s) => answer.statement_values?.[s.label] === s.correct_answer);
   }
 
   switch (question.type) {
@@ -209,10 +245,11 @@ export const StatsService = {
     let totalScore = 0;
 
     for (const attempt of attempts) {
-      totalScore += attempt.score;
+      if (hasGradedResults(attempt)) totalScore += attempt.score;
       stats.totalTimeSpent += attempt.time_spent;
 
       for (const result of attempt.question_results ?? []) {
+        if (result.is_graded === false) continue;
         const item = stats.byType[result.type];
 
         if (!item) continue;
@@ -226,7 +263,7 @@ export const StatsService = {
     }
 
     stats.avgScore = Math.round(
-        totalScore / attempts.length,
+        totalScore / Math.max(1, attempts.filter(hasGradedResults).length),
     );
 
     for (const key of Object.keys(
@@ -242,7 +279,7 @@ export const StatsService = {
     }
 
     stats.scoreProgress = attempts
-        .slice()
+        .filter(hasGradedResults)
         .reverse()
         .map((attempt) => ({
           date: new Date(

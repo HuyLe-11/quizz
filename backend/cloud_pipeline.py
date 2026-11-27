@@ -17,6 +17,7 @@ try:
     from backend.cloud_checkpoint import CloudOCRCheckpoint
 
     from backend.cloud_repository import CloudRepository
+    from backend.engine.parser_production_model import KEY, presentation_index, DOCUMENT_KEY, document_context
 
     from backend.engine.paddle_client import extract_page_texts
 
@@ -54,6 +55,7 @@ except ModuleNotFoundError as exc:
     from cloud_checkpoint import CloudOCRCheckpoint
 
     from cloud_repository import CloudRepository
+    from engine.parser_production_model import KEY, presentation_index, DOCUMENT_KEY, document_context
 
     from engine.paddle_client import extract_page_texts
 
@@ -461,6 +463,8 @@ def process_cloud_pdf(
                 "parser_pipeline_version":
                     PARSER_PIPELINE_VERSION,
                 "registered_marks": registered_marks,
+                KEY: presentation_index(questions),
+                DOCUMENT_KEY: document_context(questions),
                 "parser_review":
                     build_parser_review_snapshot(
                         questions

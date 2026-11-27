@@ -341,6 +341,10 @@ function ExamPreview({
             </div>
 
 
+            {exam.document_context && <section className="mb-6 rounded-lg border border-[var(--color-border)] p-4">
+                <h2 className="font-semibold">Dữ kiện chung của đề</h2>
+                <QuestionContent content={exam.document_context} className="mt-2 text-sm" />
+            </section>}
             {/* Parser review summary */}
             <section
                 className="mb-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5"
@@ -676,6 +680,13 @@ function ExamPreview({
                                 className="text-[var(--color-text)]"
                             />
 
+
+                            {question.statements?.map((s) => (
+                                <div key={s.label} className="mt-3 border-b border-[var(--color-border)] pb-2">
+                                    <strong>{s.label})</strong> <QuestionContent content={s.content} />
+                                </div>
+                            ))}
+                            {question.response_mode === "review" && <p className="mt-2 text-sm">Cần đối chiếu ảnh PDF gốc.</p>}
 
                             {/* Answer options */}
                             {question.options

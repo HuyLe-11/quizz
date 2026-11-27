@@ -3,6 +3,8 @@ import { QuestionContent } from "./QuestionContent";
 import { ExplanationBox } from "./ExplanationBox";
 import { McpQuestion } from "./McpQuestion";
 import { TrueFalseQuestion } from "./TrueFalseQuestion";
+import { StatementQuestion } from "./StatementQuestion";
+import { canGradeQuestion } from "../../services/stats";
 import { MatchingQuestion } from "./MatchingQuestion";
 import { FillInQuestion } from "./FillInQuestion";
 import { QuestionTools } from "./QuestionTools";
@@ -59,6 +61,13 @@ export function QuestionCard({
     };
 
     const renderQuestionInput = () => {
+        if (question.response_mode === "true_false") return <StatementQuestion question={question} />;
+        if (question.response_mode === "review") return (
+            <div className="space-y-3">
+                <p role="alert">Câu hỏi cần đối chiếu PDF, chưa thể làm bài tự động.</p>
+                {question.options?.map((o) => <div key={o.label}><strong>{o.label}. </strong><QuestionContent content={o.content} /></div>)}
+            </div>
+        );
         switch (question.type) {
             case "mcp":
                 return <McpQuestion question={question} />;
@@ -91,10 +100,10 @@ export function QuestionCard({
                 <span
                     className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider border ${getBadgeStyle(question.type)}`}
                 >
-          {formatTypeLabel(question.type)}
+          {question.response_mode === "true_false" ? "Đúng / Sai từng mệnh đề" : question.response_mode === "review" ? "Cần rà soát" : formatTypeLabel(question.type)}
         </span>
 
-                {question.type === "mcp" &&
+                {!question.response_mode && question.type === "mcp" &&
                     question.multiple_choice && (
                         <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[var(--color-bg-secondary)] text-[var(--color-text-secondary)] border border-[var(--color-border)]">
               Chọn nhiều đáp án
@@ -112,6 +121,7 @@ export function QuestionCard({
             <SourceFidelityView question={question} />
 
             <div className="mb-4">
+                {state.is_submitted && !canGradeQuestion(question) && <p className="mb-3 text-sm text-[var(--color-text-muted)]">Chưa có đáp án xác minh; câu này không tính điểm.</p>}
                 {renderQuestionInput()}
             </div>
 

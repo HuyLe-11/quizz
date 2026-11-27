@@ -48,6 +48,7 @@ try:
         detect_red_mark_pdf,
     )
     from backend.engine.parser_pipeline import parse_pdf_questions
+    from backend.engine.parser_production_model import attach_presentations, presentation_index, apply_presentation, KEY, DOCUMENT_KEY, document_context
 
 except ModuleNotFoundError as exc:
     if exc.name != "backend":
@@ -71,6 +72,7 @@ except ModuleNotFoundError as exc:
         detect_red_mark_pdf,
     )
     from engine.parser_pipeline import parse_pdf_questions
+    from engine.parser_production_model import attach_presentations, presentation_index, apply_presentation, KEY, DOCUMENT_KEY, document_context
 
 
 load_dotenv(
@@ -126,9 +128,8 @@ def _parse_upload_questions(
                 "Kh\u00f4ng l\u01b0u \u0111\u1ec1 \u0111\u1ec3 tr\u00e1nh sai trang ngu\u1ed3n.",
             )
 
-        parsed = parse_pdf_questions(contents, pages, name)
-
-    return parsed["questions"]
+        parsed = parse_pdf_questions(contents, pages, name, embed_context=False)
+        return attach_presentations(contents, parsed)
 
 
 @asynccontextmanager
@@ -830,6 +831,8 @@ def _process_pdf(
             "ocr_markdown": markdown,
             "ocr_response": raw_response,
             "parser_pipeline_version": PARSER_PIPELINE_VERSION,
+            KEY: presentation_index(questions_for_db),
+            DOCUMENT_KEY: document_context(questions_for_db),
         },
     }
 
@@ -1025,7 +1028,7 @@ def get_exam(exam_id: str):
         )
 
     questions = [
-        _question_response(question)
+        apply_presentation(_question_response(question), question, exam)
         for question in exam["questions"]
     ]
 
@@ -1037,6 +1040,7 @@ def get_exam(exam_id: str):
                 exam.get("subject") or "uploaded"
             ),
             "title": exam["name"],
+            "document_context": (exam.get("extra") or {}).get(DOCUMENT_KEY, ""),
             "question_count": len(questions),
             "questions": questions,
             "source_file": exam.get("source_file"),

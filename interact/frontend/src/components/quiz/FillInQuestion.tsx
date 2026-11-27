@@ -1,6 +1,6 @@
 import { useQuiz } from "../../contexts/QuizContext";
 import type { Question } from "../../types/types";
-import { checkQuestionCorrectness } from "../../services/stats";
+import { checkQuestionCorrectness, canGradeQuestion } from "../../services/stats";
 
 interface FillInQuestionProps {
   question: Question;
@@ -24,7 +24,7 @@ export function FillInQuestion({ question }: FillInQuestionProps) {
 
   let inputClass = "border-[var(--color-border-strong)] focus:border-[var(--color-primary)] bg-[var(--color-surface)] text-[var(--color-text)]";
   
-  if (state.is_submitted) {
+  if (state.is_submitted && canGradeQuestion(question)) {
     // Simple exact match check (case insensitive). 
     // In reality, backend should evaluate this.
     // BUGFIX(F4): this check did not trim the accepted answers, unlike the scoring in stats.ts,
@@ -49,7 +49,7 @@ export function FillInQuestion({ question }: FillInQuestionProps) {
         className={`w-full max-w-md p-4 rounded-xl border-2 focus:ring-4 focus:ring-[var(--color-primary-light)] focus:outline-none transition-all font-medium text-lg ${inputClass}`}
       />
       
-      {state.is_submitted && question.fill_in_answers && (
+      {state.is_submitted && canGradeQuestion(question) && question.fill_in_answers && (
         <div className="mt-4 p-4 bg-[var(--color-bg-tertiary)] border-l-4 border-[var(--color-info)] rounded-r-lg">
           <p className="text-sm text-[var(--color-text-secondary)] mb-1 font-medium">Các đáp án được chấp nhận:</p>
           <div className="flex flex-wrap gap-2">

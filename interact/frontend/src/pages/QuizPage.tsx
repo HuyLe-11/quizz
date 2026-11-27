@@ -5,6 +5,7 @@ import { getExam } from "../services/api";
 import { MOCK_EXAM } from "../data/mockData";
 import type { Exam } from "../types/types";
 import { QuizProgress } from "../components/quiz/QuizProgress";
+import { QuestionContent } from "../components/quiz/QuestionContent";
 import { QuestionCard } from "../components/quiz/QuestionCard";
 import { QuizNavigation } from "../components/quiz/QuizNavigation";
 
@@ -89,6 +90,10 @@ export function QuizPage() {
         </div>
       </div>
 
+      {state.exam.document_context && <details className="mb-4 rounded-lg border border-[var(--color-border)] p-4" open>
+        <summary className="cursor-pointer font-semibold">Dữ kiện chung của đề</summary>
+        <QuestionContent content={state.exam.document_context} className="mt-2 text-sm" />
+      </details>}
       <div className="mb-6">
         <QuizProgress />
       </div>

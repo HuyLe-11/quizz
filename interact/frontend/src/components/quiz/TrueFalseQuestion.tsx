@@ -1,4 +1,5 @@
 import { useQuiz } from "../../contexts/QuizContext";
+import { canGradeQuestion } from "../../services/stats";
 import type { Question } from "../../types/types";
 
 interface TrueFalseQuestionProps {
@@ -32,7 +33,7 @@ export function TrueFalseQuestion({ question }: TrueFalseQuestionProps) {
         
         let stateClass = "border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[var(--color-text)]";
         
-        if (isSelected && !state.is_submitted) {
+        if (isSelected && (!state.is_submitted || !canGradeQuestion(question))) {
           if (opt.value === "true") {
             stateClass = "border-[var(--color-success)] bg-[var(--color-success-light)] dark:bg-emerald-950/30 text-[var(--color-success)] dark:text-emerald-400";
           } else if (opt.value === "false") {
@@ -42,7 +43,7 @@ export function TrueFalseQuestion({ question }: TrueFalseQuestionProps) {
           }
         }
 
-        if (state.is_submitted) {
+        if (state.is_submitted && canGradeQuestion(question)) {
           const isCorrect = question.option_answer?.[0] === opt.value;
           
           if (isCorrect) {

@@ -1,5 +1,5 @@
 import { useQuiz } from "../../contexts/QuizContext";
-import { checkQuestionCorrectness, isQuestionAnswered } from "../../services/stats";
+import { checkQuestionCorrectness, isQuestionComplete, canGradeQuestion } from "../../services/stats";
 
 /**
  * Sidebar navigation grid for quick jumping between questions.
@@ -16,7 +16,7 @@ export function QuizNavigation() {
           {state.exam.questions.map((q, idx) => {
             const isCurrent = state.current_index === idx;
             // BUGFIX(F3): empty answer objects are not "answered".
-            const isAnswered = isQuestionAnswered(state.answers[q.question_id]);
+            const isAnswered = isQuestionComplete(q, state.answers[q.question_id]);
             
             // Basic status color logic for dots
             let dotClass = "bg-[var(--color-bg-tertiary)] text-[var(--color-text-muted)] border-[var(--color-border)]";
@@ -29,7 +29,9 @@ export function QuizNavigation() {
               // or you can leave them as primary if answered.
               // BUGFIX(F2): after submit every answered question was painted green even when wrong.
               // Use the same grading function as the score: green = correct, red = wrong, amber = skipped.
-              dotClass = !isAnswered
+              dotClass = !canGradeQuestion(q)
+                ? "bg-[var(--color-bg-tertiary)] border-[var(--color-border)] text-[var(--color-text-muted)]"
+                : !isAnswered
                 ? "bg-[var(--color-warning-light)] border-[var(--color-warning)] text-[var(--color-warning)]"
                 : checkQuestionCorrectness(q, state.answers[q.question_id])
                   ? "bg-[var(--color-success-light)] border-[var(--color-success)] text-[var(--color-success)]"

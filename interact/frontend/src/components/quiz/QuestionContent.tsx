@@ -9,6 +9,7 @@ import json from "highlight.js/lib/languages/json";
 import "highlight.js/styles/github-dark.css";
 import katex from "katex";
 import "katex/dist/katex.min.css";
+import { parseFlatTable } from "../../utils/flatTable";
 import { splitUnderlineRuns } from "../../utils/underlineRuns";
 
 hljs.registerLanguage("javascript", javascript);
@@ -328,7 +329,7 @@ function parseInline(
     const result: React.ReactNode[] = [];
 
     const tokens =
-        /\$\$([\s\S]*?)\$\$|\$([^\n$]+?)\$|!\[(.*?)\]\((.*?)\)/g;
+        /\$\$([\s\S]*?)\$\$|\$([^\n$]+?)\$|!\[(.*?)\]\((.*?)\)|(<table\b[^>]*>[\s\S]*?<\/table\s*>)|(<div\b[^>]*>\s*<img\b[^>]*>\s*<\/div\s*>|<img\b[^>]*>)|<(sub|sup)>([^<>]*)<\/\7\s*>/gi;
 
     let previous = 0;
     let match: RegExpExecArray | null;
@@ -391,15 +392,27 @@ function parseInline(
         } else if (
             match[4] !== undefined
         ) {
-            result.push(
-                <img
-                    key={`${keyPrefix}-${index}-image`}
-                    src={match[4]}
-                    alt={match[3] || "hình ảnh"}
-                    className="max-w-full h-auto rounded-md my-3 border border-[var(--color-border)]"
-                    loading="lazy"
-                />,
-            );
+            // OCR-provided paths are not trusted Storage URLs.
+            result.push(<span key={`${keyPrefix}-${index}-image`} className="text-sm text-[var(--color-text-muted)]">[Hình ảnh: xem ảnh PDF gốc]</span>);
+        } else if (match[5] !== undefined) {
+            const rows = parseFlatTable(match[5]);
+            if (!rows) {
+                result.push(<span key={`${keyPrefix}-${index}-table-review`}>[Bảng phức tạp: xem PDF gốc] {match[5]}</span>);
+            } else {
+                result.push(<div key={`${keyPrefix}-${index}-table`} className="my-3 overflow-x-auto">
+                    <table className="w-full border-collapse text-sm"><tbody>
+                        {rows.map((row, ri) => <tr key={ri}>{row.map((cell, ci) => {
+                            const Cell = cell.header ? "th" : "td";
+                            return <Cell key={ci} className="border border-[var(--color-border)] p-2">{parseInline(cell.text, `${keyPrefix}-${index}-${ri}-${ci}`)}</Cell>;
+                        })}</tr>)}
+                    </tbody></table>
+                </div>);
+            }
+        } else if (match[6] !== undefined) {
+            result.push(<span key={`${keyPrefix}-${index}-image`} className="text-sm text-[var(--color-text-muted)]">[Hình ảnh: xem ảnh PDF gốc]</span>);
+        } else if (match[7] !== undefined) {
+            const Tag = match[7].toLowerCase() === "sub" ? "sub" : "sup";
+            result.push(<Tag key={`${keyPrefix}-${index}-script`}>{match[8]}</Tag>);
         }
 
         previous = tokens.lastIndex;

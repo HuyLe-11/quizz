@@ -10,7 +10,7 @@ export function SourceFidelityView({
                                    }: {
     question: Question;
 }) {
-    if (!FORMAT_DEPENDENT.test(question.question)) {
+    if (!question.requires_source_image && !question.question_image_url && question.response_mode !== "review" && !FORMAT_DEPENDENT.test(question.question)) {
         return null;
     }
 
@@ -100,7 +100,7 @@ function SourceImagePanel({
             aria-label="Đối chiếu định dạng PDF gốc"
         >
             <p className="text-sm font-medium text-[var(--color-text)]">
-                Câu hỏi phụ thuộc vào phần gạch chân
+                Đối chiếu câu hỏi với PDF gốc
             </p>
 
             <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
@@ -119,7 +119,7 @@ function SourceImagePanel({
                     >
                         {open
                             ? "Ẩn ảnh gốc"
-                            : "Xem phần gạch chân trên PDF"}
+                            : "Xem ảnh câu hỏi trên PDF"}
                     </button>
                 )}
 
