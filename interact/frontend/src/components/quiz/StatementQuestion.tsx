@@ -13,7 +13,7 @@ export function StatementQuestion({ question }: { question: Question }) {
       {statements.map((s) => (
         <fieldset key={s.label} className="rounded-lg border border-[var(--color-border)] p-4">
           <legend className="px-1 font-semibold">{s.label})</legend>
-          <QuestionContent content={s.content} />
+          <QuestionContent content={s.content} inlineImages={question.inline_images} />
           <div className="mt-3 flex gap-3">
             {([true, false] as const).map((value) => {
               const selected = values[s.label] === value;

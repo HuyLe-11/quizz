@@ -74,7 +74,7 @@ export function McpQuestion({ question }: McpQuestionProps) {
               {opt.label}
             </div>
             <div className="flex-1 mt-0.5">
-              <QuestionContent content={opt.content} />
+              <QuestionContent content={opt.content} inlineImages={question.inline_images} />
             </div>
             
             {question.multiple_choice && !state.is_submitted && (

@@ -677,13 +677,14 @@ function ExamPreview({
                             {/* Actual question content */}
                             <QuestionContent
                                 content={body}
+                                inlineImages={question.inline_images}
                                 className="text-[var(--color-text)]"
                             />
 
 
                             {question.statements?.map((s) => (
                                 <div key={s.label} className="mt-3 border-b border-[var(--color-border)] pb-2">
-                                    <strong>{s.label})</strong> <QuestionContent content={s.content} />
+                                    <strong>{s.label})</strong> <QuestionContent content={s.content} inlineImages={question.inline_images} />
                                 </div>
                             ))}
                             {question.response_mode === "review" && <p className="mt-2 text-sm">Cần đối chiếu ảnh PDF gốc.</p>}
@@ -713,6 +714,7 @@ function ExamPreview({
                                                         content={
                                                             option.content
                                                         }
+                                                        inlineImages={question.inline_images}
                                                     />
 
                                                 </li>

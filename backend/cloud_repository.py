@@ -618,9 +618,11 @@ class CloudRepository:
         seen_paths: dict[str, bytes] = {}
         seen_digests: dict[str, tuple[bytes, str]] = {}
 
-        for question in question_data:
-            asset = question.get("asset")
+        asset_records = [question.get("asset") for question in question_data]
+        for entry in (exam_data.get("extra") or {}).get("inline_media_v1", {}).values():
+            asset_records.extend(entry["assets"].values())
 
+        for asset in asset_records:
             if not isinstance(asset, dict):
                 continue
 

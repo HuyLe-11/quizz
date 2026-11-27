@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 try:
     from backend.cloud_pipeline import process_cloud_pdf
     from backend.engine.parser_production_model import apply_presentation, DOCUMENT_KEY
+    from backend.engine.parser_inline_media import project_media
     from backend.cloud_repository import (
         BUCKET,
         CloudRepository,
@@ -55,6 +56,7 @@ except ModuleNotFoundError as exc:
 
     from cloud_pipeline import process_cloud_pdf
     from engine.parser_production_model import apply_presentation, DOCUMENT_KEY
+    from engine.parser_inline_media import project_media
     from cloud_repository import (
         BUCKET,
         CloudRepository,
@@ -473,7 +475,7 @@ def _cloud_exam_response(
     repository: CloudRepository,
     exam: dict,
 ) -> dict:
-    prepared: list[tuple[dict, str | None]] = []
+    prepared: list[tuple[dict, str | None, dict]] = []
     image_paths: list[str] = []
 
     for question in exam["questions"]:
@@ -492,7 +494,13 @@ def _cloud_exam_response(
         if image_path:
             image_paths.append(image_path)
 
-        prepared.append((item, image_path))
+        inline = project_media(item, question, exam)
+        prefix = f"{repository.user_id}/assets/{exam['id']}/"
+        for path in inline.values():
+            if not isinstance(path, str) or not path.startswith(prefix) or not path[len(prefix):].startswith("question-") or "/" in path[len(prefix):] or "\\" in path:
+                raise CloudRepositoryError("Invalid inline media path.")
+        image_paths.extend(inline.values())
+        prepared.append((item, image_path, inline))
 
     signed_urls = _signed_image_urls(
         repository,
@@ -501,7 +509,9 @@ def _cloud_exam_response(
 
     questions = []
 
-    for item, image_path in prepared:
+    for item, image_path, inline in prepared:
+        if inline:
+            item["inline_images"] = {key: signed_urls[path] for key, path in inline.items()}
         item["question_image_url"] = (
             signed_urls[image_path]
             if image_path

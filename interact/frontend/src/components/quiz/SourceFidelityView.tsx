@@ -5,12 +5,18 @@ import type { Question } from "../../types/types";
 const FORMAT_DEPENDENT =
     /\bunderlined\s+(?:part|word|phrase|letters?|characters?|sound)s?\b|\bgạch\s+chân\b/iu;
 
+function missingMedia(question: Question): boolean {
+    const content = [question.question, ...(question.options ?? []).map(o => o.content), ...(question.statements ?? []).map(s => s.content)].join("\n");
+    const paths = [...content.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["'][^>]*>|!\[[^\]]*\]\(([^)]+)\)/gi)];
+    return paths.some(m => !Object.prototype.hasOwnProperty.call(question.inline_images ?? {}, m[1] ?? m[2]));
+}
+
 export function SourceFidelityView({
                                        question,
                                    }: {
     question: Question;
 }) {
-    if (!question.requires_source_image && !question.question_image_url && question.response_mode !== "review" && !FORMAT_DEPENDENT.test(question.question)) {
+    if (!missingMedia(question) && !question.requires_source_image && !question.question_image_url && question.response_mode !== "review" && !FORMAT_DEPENDENT.test(question.question)) {
         return null;
     }
 
@@ -31,7 +37,7 @@ function SourceImagePanel({
                           }: {
     question: Question;
 }) {
-    const [open, setOpen] = useState(false);
+    const [open, setOpen] = useState(Boolean(question.question_image_url && missingMedia(question)));
 
     const [imageUrl, setImageUrl] = useState(
         question.question_image_url || "",

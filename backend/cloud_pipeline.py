@@ -18,6 +18,7 @@ try:
 
     from backend.cloud_repository import CloudRepository
     from backend.engine.parser_production_model import KEY, presentation_index, DOCUMENT_KEY, document_context
+    from backend.engine.parser_inline_media import KEY as MEDIA_KEY, build_inline_media
 
     from backend.engine.paddle_client import extract_page_texts
 
@@ -56,6 +57,7 @@ except ModuleNotFoundError as exc:
 
     from cloud_repository import CloudRepository
     from engine.parser_production_model import KEY, presentation_index, DOCUMENT_KEY, document_context
+    from engine.parser_inline_media import KEY as MEDIA_KEY, build_inline_media
 
     from engine.paddle_client import extract_page_texts
 
@@ -420,6 +422,9 @@ def process_cloud_pdf(
                 )
 
             for question in questions:
+                if any('<img' in b['value'].lower() or '![' in b['value']
+                       for b in question['question_content'] + [b for o in question['mcp_options'] for b in o['content']]):
+                    question['requires_source_image'] = True
                 _prepare_question(
                     question,
                     exam_id=exam_id,
@@ -429,6 +434,13 @@ def process_cloud_pdf(
                     crop_images=crop_images,
                 )
 
+            media_index = {}
+            try:
+                with PDF_LOCK:
+                    media_index, inline_crops = build_inline_media(contents, page_texts, questions, exam_id)
+                crop_images.update(inline_crops)
+            except (ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError):
+                logger.exception('cloud=inline_media status=deferred')
             with PDF_LOCK:
                 registered_marks = collect_registered_marks(
                     pdf_path,
@@ -464,6 +476,7 @@ def process_cloud_pdf(
                     PARSER_PIPELINE_VERSION,
                 "registered_marks": registered_marks,
                 KEY: presentation_index(questions),
+                MEDIA_KEY: media_index,
                 DOCUMENT_KEY: document_context(questions),
                 "parser_review":
                     build_parser_review_snapshot(

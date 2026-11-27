@@ -22,6 +22,7 @@ hljs.registerLanguage("json", json);
 interface QuestionContentProps {
     content: string;
     className?: string;
+    inlineImages?: Record<string, string>;
 }
 
 const INSTRUCTION_START =
@@ -325,12 +326,18 @@ function renderPlainText(
 function parseInline(
     text: string,
     keyPrefix: string,
+    inlineImages: Record<string, string> = {},
 ): React.ReactNode[] {
     const result: React.ReactNode[] = [];
 
     const tokens =
-        /\$\$([\s\S]*?)\$\$|\$([^\n$]+?)\$|!\[(.*?)\]\((.*?)\)|(<table\b[^>]*>[\s\S]*?<\/table\s*>)|(<div\b[^>]*>\s*<img\b[^>]*>\s*<\/div\s*>|<img\b[^>]*>)|<(sub|sup)>([^<>]*)<\/\7\s*>/gi;
+        /\$\$([\s\S]*?)\$\$|\$([^\n$]+?)\$|!\[(.*?)\]\((.*?)\)|(<table\b[^>]*>[\s\S]*?<\/table\s*>)|(<div\b[^>]*>\s*<img\b[^>]*>\s*<\/div\s*>|<img\b[^>]*>)|<(sub|sup)>([^<>]*)<\/\7\s*>|<div\s+style=["']text-align:\s*center;?["']\s*>([^<>]*)<\/div\s*>/gi;
 
+    const image = (path: string | undefined, key: string) => {
+        const url = path && Object.prototype.hasOwnProperty.call(inlineImages, path) ? inlineImages[path] : undefined;
+        return url ? <img key={key} src={url} alt="Hình minh họa từ PDF" loading="lazy" className="my-2 max-w-full h-auto rounded bg-white" />
+            : <span key={key} className="text-sm text-[var(--color-text-muted)]">[Hình ảnh: xem ảnh PDF gốc]</span>;
+    };
     let previous = 0;
     let match: RegExpExecArray | null;
     let index = 0;
@@ -392,8 +399,7 @@ function parseInline(
         } else if (
             match[4] !== undefined
         ) {
-            // OCR-provided paths are not trusted Storage URLs.
-            result.push(<span key={`${keyPrefix}-${index}-image`} className="text-sm text-[var(--color-text-muted)]">[Hình ảnh: xem ảnh PDF gốc]</span>);
+            result.push(image(match[4], `${keyPrefix}-${index}-image`));
         } else if (match[5] !== undefined) {
             const rows = parseFlatTable(match[5]);
             if (!rows) {
@@ -403,16 +409,19 @@ function parseInline(
                     <table className="w-full border-collapse text-sm"><tbody>
                         {rows.map((row, ri) => <tr key={ri}>{row.map((cell, ci) => {
                             const Cell = cell.header ? "th" : "td";
-                            return <Cell key={ci} className="border border-[var(--color-border)] p-2">{parseInline(cell.text, `${keyPrefix}-${index}-${ri}-${ci}`)}</Cell>;
+                            return <Cell key={ci} className="border border-[var(--color-border)] p-2">{parseInline(cell.text, `${keyPrefix}-${index}-${ri}-${ci}`, inlineImages)}</Cell>;
                         })}</tr>)}
                     </tbody></table>
                 </div>);
             }
         } else if (match[6] !== undefined) {
-            result.push(<span key={`${keyPrefix}-${index}-image`} className="text-sm text-[var(--color-text-muted)]">[Hình ảnh: xem ảnh PDF gốc]</span>);
+            const src = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(match[6])?.[1];
+            result.push(image(src, `${keyPrefix}-${index}-image`));
         } else if (match[7] !== undefined) {
             const Tag = match[7].toLowerCase() === "sub" ? "sub" : "sup";
             result.push(<Tag key={`${keyPrefix}-${index}-script`}>{match[8]}</Tag>);
+        } else if (match[9] !== undefined) {
+            result.push(<div key={`${keyPrefix}-${index}-center`} className="text-center">{match[9]}</div>);
         }
 
         previous = tokens.lastIndex;
@@ -433,6 +442,7 @@ function parseInline(
 
 function parseContent(
     text: string,
+    inlineImages?: Record<string, string>,
 ): React.ReactNode[] {
     if (!text) {
         return [];
@@ -458,6 +468,7 @@ function parseContent(
                         match.index,
                     ),
                     `before-code-${index}`,
+                    inlineImages,
                 ),
             );
         }
@@ -509,6 +520,7 @@ function parseContent(
             ...parseInline(
                 text.slice(previous),
                 `tail-${index}`,
+                inlineImages,
             ),
         );
     }
@@ -519,14 +531,16 @@ function parseContent(
 export function QuestionContent({
                                     content,
                                     className = "",
+                                    inlineImages,
                                 }: QuestionContentProps) {
     const renderedContent = useMemo(
         () => parseContent(
             separateDialogue(
                 separateInstruction(content),
             ),
+            inlineImages,
         ),
-        [content],
+        [content, inlineImages],
     );
 
     return (

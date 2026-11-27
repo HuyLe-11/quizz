@@ -65,7 +65,7 @@ export function QuestionCard({
         if (question.response_mode === "review") return (
             <div className="space-y-3">
                 <p role="alert">Câu hỏi cần đối chiếu PDF, chưa thể làm bài tự động.</p>
-                {question.options?.map((o) => <div key={o.label}><strong>{o.label}. </strong><QuestionContent content={o.content} /></div>)}
+                {question.options?.map((o) => <div key={o.label}><strong>{o.label}. </strong><QuestionContent content={o.content} inlineImages={question.inline_images} /></div>)}
             </div>
         );
         switch (question.type) {
@@ -114,6 +114,7 @@ export function QuestionCard({
             <div className="mb-8">
                 <QuestionContent
                     content={question.question}
+                    inlineImages={question.inline_images}
                     className="text-lg md:text-xl font-medium"
                 />
             </div>

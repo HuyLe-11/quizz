@@ -25,7 +25,8 @@ export interface Question {
   has_source_pdf?: boolean;
   type: QuestionType;
   semantic_type?: string;
-  response_mode?: "true_false" | "review";
+  response_mode?: "true_false" | "review" | "image_choice";
+  inline_images?: Record<string, string>;
   requires_review?: boolean;
   requires_source_image?: boolean;
   statements?: { label: string; content: string; correct_answer: boolean | null }[];
