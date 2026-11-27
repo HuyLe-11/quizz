@@ -6,9 +6,35 @@ const FORMAT_DEPENDENT =
     /\bunderlined\s+(?:part|word|phrase|letters?|characters?|sound)s?\b|\bgạch\s+chân\b/iu;
 
 function missingMedia(question: Question): boolean {
-    const content = [question.question, ...(question.options ?? []).map(o => o.content), ...(question.statements ?? []).map(s => s.content)].join("\n");
-    const paths = [...content.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["'][^>]*>|!\[[^\]]*\]\(([^)]+)\)/gi)];
-    return paths.some(m => !Object.prototype.hasOwnProperty.call(question.inline_images ?? {}, m[1] ?? m[2]));
+    const content = [
+        question.question,
+        ...(question.options ?? []).map(option => option.content),
+        ...(question.statements ?? []).map(statement => statement.content),
+    ].join("\n");
+
+    const paths = [
+        ...content.matchAll(
+            /<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["'][^>]*>|!\[[^\]]*\]\(([^)]+)\)/gi,
+        ),
+    ];
+
+    return paths.some(match =>
+        !Object.prototype.hasOwnProperty.call(
+            question.inline_images ?? {},
+            match[1] ?? match[2],
+        ),
+    );
+}
+
+function needsSourceReview(question: Question): boolean {
+    return Boolean(
+        missingMedia(question) ||
+        question.requires_source_image ||
+        question.question_image_url ||
+        question.response_mode === "review" ||
+        question.formula_review?.length ||
+        FORMAT_DEPENDENT.test(question.question),
+    );
 }
 
 export function SourceFidelityView({
@@ -16,7 +42,14 @@ export function SourceFidelityView({
                                    }: {
     question: Question;
 }) {
-    if (!missingMedia(question) && !question.requires_source_image && !question.question_image_url && question.response_mode !== "review" && !FORMAT_DEPENDENT.test(question.question)) {
+    const requiresReview = needsSourceReview(question);
+
+    const sourceAvailable = Boolean(
+        question.question_record_id &&
+        question.has_source_pdf === true,
+    );
+
+    if (!requiresReview && !sourceAvailable) {
         return null;
     }
 
@@ -28,16 +61,24 @@ export function SourceFidelityView({
                 question.question_image_url ?? null,
             ])}
             question={question}
+            requiresReview={requiresReview}
         />
     );
 }
 
 function SourceImagePanel({
                               question,
+                              requiresReview,
                           }: {
     question: Question;
+    requiresReview: boolean;
 }) {
-    const [open, setOpen] = useState(Boolean(question.question_image_url && (missingMedia(question) || question.formula_review?.length)));
+    const [open, setOpen] = useState(
+        Boolean(
+            question.question_image_url &&
+            (missingMedia(question) || question.formula_review?.length),
+        ),
+    );
 
     const [imageUrl, setImageUrl] = useState(
         question.question_image_url || "",
@@ -105,17 +146,29 @@ function SourceImagePanel({
             className="mb-5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)] p-4"
             aria-label="Đối chiếu định dạng PDF gốc"
         >
-            <p className="text-sm font-medium text-[var(--color-text)]">
-                {question.formula_review?.length ? "Công thức cần đối chiếu PDF gốc" : "Đối chiếu câu hỏi với PDF gốc"}
-            </p>
+            {requiresReview && (
+                <>
+                    <p className="text-sm font-medium text-[var(--color-text)]">
+                        {question.formula_review?.length
+                            ? "Công thức cần đối chiếu PDF gốc"
+                            : "Đối chiếu câu hỏi với PDF gốc"}
+                    </p>
 
-            <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-                Hãy đối chiếu ảnh gốc nếu văn bản OCR
-                không thể hiện đầy đủ định dạng.
-                Ảnh có thể chứa đáp án hoặc dấu chấm tay.
-            </p>
+                    <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
+                        Hãy đối chiếu ảnh gốc nếu văn bản OCR
+                        không thể hiện đầy đủ định dạng.
+                        Ảnh có thể chứa đáp án hoặc dấu chấm tay.
+                    </p>
+                </>
+            )}
 
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div
+                className={
+                    requiresReview
+                        ? "mt-3 flex flex-wrap gap-2"
+                        : "flex flex-wrap gap-2"
+                }
+            >
                 {(imageUrl || canRequest) && (
                     <button
                         type="button"
@@ -154,6 +207,13 @@ function SourceImagePanel({
                     className="mt-3"
                     aria-busy={loading}
                 >
+                    {!requiresReview && (
+                        <p className="mb-2 text-xs text-[var(--color-text-secondary)]">
+                            Ảnh PDF gốc có thể chứa đáp án
+                            hoặc dấu chấm tay.
+                        </p>
+                    )}
+
                     {loading && (
                         <p
                             role="status"

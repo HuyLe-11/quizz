@@ -1,11 +1,8 @@
-"""Cloud PDF pipeline with owner-scoped OCR and Storage resume.
-
-PaddleOCR recognizes the document. Question parsing and image cropping
-happen locally; CloudRepository persists the prepared bundle to Supabase.
-"""
+"""Cloud PDF pipeline with owner-scoped OCR and Storage resume."""
 
 import hashlib
 import logging
+import os
 import tempfile
 import uuid
 
@@ -15,29 +12,37 @@ from typing import Callable
 
 try:
     from backend.cloud_checkpoint import CloudOCRCheckpoint
-
     from backend.cloud_repository import CloudRepository
-    from backend.engine.parser_production_model import KEY, presentation_index, DOCUMENT_KEY, document_context
-    from backend.engine.parser_inline_media import KEY as MEDIA_KEY, build_inline_media
 
-    from backend.engine.paddle_client import extract_page_texts
-
-    from backend.engine.smart_recognizer import (
-        recognize_pdf_smart as recognize_pdf,
+    from backend.engine.parser_production_model import (
+        KEY,
+        DOCUMENT_KEY,
+        presentation_index,
+        document_context,
+        apply_presentation,
     )
 
+    from backend.engine.parser_inline_media import (
+        KEY as MEDIA_KEY,
+        build_inline_media,
+        project_media,
+    )
+
+    from backend.engine.review_crop_policy import defer_review_crops
+    from backend.engine.paddle_client import extract_page_texts
+    from backend.engine.smart_recognizer import recognize_pdf_smart as recognize_pdf
     from backend.engine.pdf_tools import crop_question_pdf
 
-    from backend.engine.registered_ocr_context import capture_registered_pages
+    from backend.engine.registered_ocr_context import (
+        capture_registered_pages,
+        geometry_page_for,
+    )
+
     from backend.engine.registered_mark_snapshot import collect_registered_marks
-    from backend.engine.registered_ocr_context import geometry_page_for
     from backend.engine.ocr_text_reconciliation import reconcile_scan_choices
     from backend.engine.ocr_blank_recovery import recover_scan_blanks
     from backend.engine.ocr_inline_image_verification import recover_inline_scan_blanks
-
-    from backend.engine.parser_review_snapshot import (
-        build_parser_review_snapshot,
-    )
+    from backend.engine.parser_review_snapshot import build_parser_review_snapshot
 
     from backend.network.main import (
         ALLOWED_MODELS,
@@ -47,6 +52,7 @@ try:
         _assign_unique_question_ids,
         _needs_crop_fallback,
         _parse_upload_questions,
+        _question_response,
     )
 
 except ModuleNotFoundError as exc:
@@ -54,29 +60,37 @@ except ModuleNotFoundError as exc:
         raise
 
     from cloud_checkpoint import CloudOCRCheckpoint
-
     from cloud_repository import CloudRepository
-    from engine.parser_production_model import KEY, presentation_index, DOCUMENT_KEY, document_context
-    from engine.parser_inline_media import KEY as MEDIA_KEY, build_inline_media
 
-    from engine.paddle_client import extract_page_texts
-
-    from engine.smart_recognizer import (
-        recognize_pdf_smart as recognize_pdf,
+    from engine.parser_production_model import (
+        KEY,
+        DOCUMENT_KEY,
+        presentation_index,
+        document_context,
+        apply_presentation,
     )
 
+    from engine.parser_inline_media import (
+        KEY as MEDIA_KEY,
+        build_inline_media,
+        project_media,
+    )
+
+    from engine.review_crop_policy import defer_review_crops
+    from engine.paddle_client import extract_page_texts
+    from engine.smart_recognizer import recognize_pdf_smart as recognize_pdf
     from engine.pdf_tools import crop_question_pdf
 
-    from engine.registered_ocr_context import capture_registered_pages
+    from engine.registered_ocr_context import (
+        capture_registered_pages,
+        geometry_page_for,
+    )
+
     from engine.registered_mark_snapshot import collect_registered_marks
-    from engine.registered_ocr_context import geometry_page_for
     from engine.ocr_text_reconciliation import reconcile_scan_choices
     from engine.ocr_blank_recovery import recover_scan_blanks
     from engine.ocr_inline_image_verification import recover_inline_scan_blanks
-
-    from engine.parser_review_snapshot import (
-        build_parser_review_snapshot,
-    )
+    from engine.parser_review_snapshot import build_parser_review_snapshot
 
     from network.main import (
         ALLOWED_MODELS,
@@ -86,6 +100,7 @@ except ModuleNotFoundError as exc:
         _assign_unique_question_ids,
         _needs_crop_fallback,
         _parse_upload_questions,
+        _question_response,
     )
 
 
@@ -132,26 +147,18 @@ def _prepare_question(
     question_id = str(uuid.uuid4())
 
     question["id"] = question_id
-
-    question["created_at"] = (
-        datetime.now(timezone.utc).isoformat()
-    )
+    question["created_at"] = datetime.now(timezone.utc).isoformat()
 
     for field in (
         "mcp_options",
         "match_pairs",
         "fill_in_answers",
     ):
-        for index, child in enumerate(
-            question.get(field, [])
-        ):
+        for index, child in enumerate(question.get(field, [])):
             if not child.get("id"):
                 child["id"] = str(uuid.uuid4())
 
-            child.setdefault(
-                "order_index",
-                index,
-            )
+            child.setdefault("order_index", index)
 
     default_asset = {
         "image_path": None,
@@ -165,13 +172,8 @@ def _prepare_question(
         question["asset"] = default_asset
         return
 
-    relative_image = (
-        f"{exam_id}/question-{question_id}.png"
-    )
-
-    output_path = (
-        crop_directory / relative_image
-    )
+    relative_image = f"{exam_id}/question-{question_id}.png"
+    output_path = crop_directory / relative_image
 
     try:
         with PDF_LOCK:
@@ -198,14 +200,11 @@ def _prepare_question(
         image_bytes = output_path.read_bytes()
 
         if not image_bytes:
-            raise RuntimeError(
-                "Question crop is empty."
-            )
+            raise RuntimeError("Question crop is empty.")
 
         crop_images[relative_image] = image_bytes
 
         asset["image_path"] = relative_image
-
         question["asset"] = asset
 
         logger.info(
@@ -229,6 +228,51 @@ def _prepare_question(
         }
 
 
+def _has_image_markup(question: dict) -> bool:
+    blocks = list(question.get("question_content") or [])
+
+    for option in question.get("mcp_options") or []:
+        if isinstance(option, dict):
+            blocks.extend(option.get("content") or [])
+
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+
+        value = block.get("value")
+
+        if isinstance(value, str):
+            if "<img" in value.lower() or "![" in value:
+                return True
+
+    return False
+
+
+def _project_for_crop_policy(question: dict, exam: dict):
+    item = _question_response(question)
+
+    item = apply_presentation(
+        item,
+        question,
+        exam,
+    )
+
+    inline = project_media(
+        item,
+        question,
+        exam,
+    )
+
+    return item, inline
+
+
+def _defer_review_enabled() -> bool:
+    return os.getenv(
+        "QUIZPDF_DEFER_REVIEW_CROPS",
+        "0",
+    ).strip() == "1"
+
+
 def process_cloud_pdf(
     contents: bytes,
     filename: str,
@@ -242,19 +286,13 @@ def process_cloud_pdf(
     report = progress or (lambda _: None)
 
     if model not in ALLOWED_MODELS:
-        raise ValueError(
-            f"Unsupported OCR model: {model}"
-        )
+        raise ValueError(f"Unsupported OCR model: {model}")
 
     if not contents.startswith(b"%PDF-"):
-        raise ValueError(
-            "The uploaded file is not a PDF."
-        )
+        raise ValueError("The uploaded file is not a PDF.")
 
     if len(contents) > MAX_PDF_BYTES:
-        raise ValueError(
-            "The uploaded PDF exceeds the size limit."
-        )
+        raise ValueError("The uploaded PDF exceeds the size limit.")
 
     if not access_token or not user_id:
         raise ValueError(
@@ -271,10 +309,10 @@ def process_cloud_pdf(
     cached = checkpoint.load()
 
     if cached is not None:
-        # Resume the exact prepared bundle without re-parsing.
-        # Keep question IDs, crop paths and review metadata unchanged.
-
+        # Never alter a previously prepared checkpoint bundle.
         exam = cached.exam
+        questions = cached.questions
+        crop_images = cached.crop_images
 
         logger.info(
             "cloud=checkpoint parser_version=%s",
@@ -283,10 +321,6 @@ def process_cloud_pdf(
                 "legacy",
             ),
         )
-
-        questions = cached.questions
-
-        crop_images = cached.crop_images
 
         logger.info(
             "cloud=checkpoint status=restored "
@@ -298,11 +332,7 @@ def process_cloud_pdf(
 
     else:
         exam_id = str(uuid.uuid4())
-
-        name = (
-            Path(filename).stem.strip()
-            or "Bài trắc nghiệm PDF"
-        )
+        name = Path(filename).stem.strip() or "Bài trắc nghiệm PDF"
 
         logger.info(
             "cloud=upload status=started "
@@ -315,18 +345,13 @@ def process_cloud_pdf(
         with tempfile.TemporaryDirectory(
             prefix="quizpdf-cloud-"
         ) as temporary, capture_registered_pages() as capture:
+
             work_directory = Path(temporary)
-
-            pdf_path = (
-                work_directory / "source.pdf"
-            )
-
+            pdf_path = work_directory / "source.pdf"
             pdf_path.write_bytes(contents)
 
             report("ocr")
 
-            # Enable durable OCR job recovery using the
-            # authenticated owner and original PDF filename.
             markdown, raw_response = recognize_pdf(
                 str(pdf_path),
                 model,
@@ -340,9 +365,7 @@ def process_cloud_pdf(
                 else []
             )
 
-            page_texts = extract_page_texts(
-                raw_response
-            )
+            page_texts = extract_page_texts(raw_response)
 
             extraction_method = (
                 raw_response.get(
@@ -372,13 +395,9 @@ def process_cloud_pdf(
             )
 
             if not questions:
-                questions = [
-                    _fallback_question(exam_id)
-                ]
+                questions = [_fallback_question(exam_id)]
 
-            _assign_unique_question_ids(
-                questions
-            )
+            _assign_unique_question_ids(questions)
 
             logger.info(
                 "cloud=question_extraction status=completed "
@@ -389,11 +408,10 @@ def process_cloud_pdf(
 
             report("question_crops")
 
-            crop_directory = (
-                work_directory / "crops"
-            )
-
+            crop_directory = work_directory / "crops"
             crop_images: dict[str, bytes] = {}
+
+            auto_media_ids: set[str] = set()
 
             normalized_pages = (
                 ocr_pages
@@ -408,12 +426,14 @@ def process_cloud_pdf(
                     questions,
                     geometry_page_for=geometry_page_for,
                 )
+
                 recover_scan_blanks(
                     pdf_path,
                     normalized_pages,
                     questions,
                     geometry_page_for=geometry_page_for,
                 )
+
                 recover_inline_scan_blanks(
                     pdf_path,
                     normalized_pages,
@@ -422,9 +442,16 @@ def process_cloud_pdf(
                 )
 
             for question in questions:
-                if any('<img' in b['value'].lower() or '![' in b['value']
-                       for b in question['question_content'] + [b for o in question['mcp_options'] for b in o['content']]):
-                    question['requires_source_image'] = True
+                has_media = _has_image_markup(question)
+
+                auto_media_only = (
+                    has_media
+                    and not question.get("requires_source_image")
+                )
+
+                if has_media:
+                    question["requires_source_image"] = True
+
                 _prepare_question(
                     question,
                     exam_id=exam_id,
@@ -434,13 +461,34 @@ def process_cloud_pdf(
                     crop_images=crop_images,
                 )
 
+                if auto_media_only:
+                    auto_media_ids.add(question["id"])
+
             media_index = {}
+
             try:
                 with PDF_LOCK:
-                    media_index, inline_crops = build_inline_media(contents, page_texts, questions, exam_id)
+                    media_index, inline_crops = build_inline_media(
+                        contents,
+                        page_texts,
+                        questions,
+                        exam_id,
+                    )
+
                 crop_images.update(inline_crops)
-            except (ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError):
-                logger.exception('cloud=inline_media status=deferred')
+
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+                IndexError,
+                RuntimeError,
+                AttributeError,
+            ):
+                logger.exception(
+                    "cloud=inline_media status=deferred"
+                )
+
             with PDF_LOCK:
                 registered_marks = collect_registered_marks(
                     pdf_path,
@@ -459,31 +507,34 @@ def process_cloud_pdf(
             "duration_minutes": None,
             "source_file": filename,
             "source_path": None,
-            "source_sha256": hashlib.sha256(
-                contents
-            ).hexdigest(),
-            "uploaded_at": (
-                datetime.now(
-                    timezone.utc
-                ).isoformat()
-            ),
+            "source_sha256": hashlib.sha256(contents).hexdigest(),
+            "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "extra": {
                 "ocr_model": model,
                 "extraction_method": extraction_method,
                 "ocr_markdown": markdown,
                 "ocr_response": raw_response,
-                "parser_pipeline_version":
-                    PARSER_PIPELINE_VERSION,
+                "parser_pipeline_version": PARSER_PIPELINE_VERSION,
                 "registered_marks": registered_marks,
                 KEY: presentation_index(questions),
                 MEDIA_KEY: media_index,
                 DOCUMENT_KEY: document_context(questions),
-                "parser_review":
-                    build_parser_review_snapshot(
-                        questions
-                    ),
+                "parser_review": build_parser_review_snapshot(
+                    questions
+                ),
             },
         }
+
+        # Only fresh bundles are eligible for optional crop deferral.
+        if _defer_review_enabled():
+            defer_review_crops(
+                exam,
+                questions,
+                crop_images,
+                _project_for_crop_policy,
+                auto_media_ids=auto_media_ids,
+                media_key=MEDIA_KEY,
+            )
 
         try:
             checkpoint.save(
@@ -511,12 +562,7 @@ def process_cloud_pdf(
     ) as repository:
 
         if cached is not None:
-            # A previous RPC could have committed
-            # and lost its response.
-
-            existing = repository.get_exam_record(
-                exam["id"]
-            )
+            existing = repository.get_exam_record(exam["id"])
 
             if existing is not None:
                 checkpoint.delete()
