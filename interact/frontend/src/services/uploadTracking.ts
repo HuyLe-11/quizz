@@ -238,7 +238,7 @@ export async function followUploadJob({
         }
 
         await delay(
-            2000,
+            job.phase === "cloud_save" ? 4000 : 2000,
             signal,
         );
     }

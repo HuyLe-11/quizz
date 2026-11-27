@@ -4,6 +4,7 @@ import hashlib
 import logging
 import os
 import tempfile
+import time
 import uuid
 
 from datetime import datetime, timezone
@@ -19,29 +20,22 @@ try:
         DOCUMENT_KEY,
         presentation_index,
         document_context,
-        apply_presentation,
     )
 
     from backend.engine.parser_inline_media import (
         KEY as MEDIA_KEY,
         build_inline_media,
-        project_media,
     )
 
-    from backend.engine.review_crop_policy import defer_review_crops
     from backend.engine.paddle_client import extract_page_texts
     from backend.engine.smart_recognizer import recognize_pdf_smart as recognize_pdf
     from backend.engine.pdf_tools import crop_question_pdf
 
     from backend.engine.registered_ocr_context import (
         capture_registered_pages,
-        geometry_page_for,
     )
 
     from backend.engine.registered_mark_snapshot import collect_registered_marks
-    from backend.engine.ocr_text_reconciliation import reconcile_scan_choices
-    from backend.engine.ocr_blank_recovery import recover_scan_blanks
-    from backend.engine.ocr_inline_image_verification import recover_inline_scan_blanks
     from backend.engine.parser_review_snapshot import build_parser_review_snapshot
 
     from backend.network.main import (
@@ -52,7 +46,6 @@ try:
         _assign_unique_question_ids,
         _needs_crop_fallback,
         _parse_upload_questions,
-        _question_response,
     )
 
 except ModuleNotFoundError as exc:
@@ -67,29 +60,22 @@ except ModuleNotFoundError as exc:
         DOCUMENT_KEY,
         presentation_index,
         document_context,
-        apply_presentation,
     )
 
     from engine.parser_inline_media import (
         KEY as MEDIA_KEY,
         build_inline_media,
-        project_media,
     )
 
-    from engine.review_crop_policy import defer_review_crops
     from engine.paddle_client import extract_page_texts
     from engine.smart_recognizer import recognize_pdf_smart as recognize_pdf
     from engine.pdf_tools import crop_question_pdf
 
     from engine.registered_ocr_context import (
         capture_registered_pages,
-        geometry_page_for,
     )
 
     from engine.registered_mark_snapshot import collect_registered_marks
-    from engine.ocr_text_reconciliation import reconcile_scan_choices
-    from engine.ocr_blank_recovery import recover_scan_blanks
-    from engine.ocr_inline_image_verification import recover_inline_scan_blanks
     from engine.parser_review_snapshot import build_parser_review_snapshot
 
     from network.main import (
@@ -100,7 +86,6 @@ except ModuleNotFoundError as exc:
         _assign_unique_question_ids,
         _needs_crop_fallback,
         _parse_upload_questions,
-        _question_response,
     )
 
 
@@ -168,7 +153,10 @@ def _prepare_question(
         "source": None,
     }
 
-    if not _needs_crop_fallback(question):
+    if (
+        os.getenv("QUIZPDF_EAGER_REVIEW_CROPS", "0").strip() != "1"
+        or not _needs_crop_fallback(question)
+    ):
         question["asset"] = default_asset
         return
 
@@ -246,31 +234,6 @@ def _has_image_markup(question: dict) -> bool:
                 return True
 
     return False
-
-
-def _project_for_crop_policy(question: dict, exam: dict):
-    item = _question_response(question)
-
-    item = apply_presentation(
-        item,
-        question,
-        exam,
-    )
-
-    inline = project_media(
-        item,
-        question,
-        exam,
-    )
-
-    return item, inline
-
-
-def _defer_review_enabled() -> bool:
-    return os.getenv(
-        "QUIZPDF_DEFER_REVIEW_CROPS",
-        "0",
-    ).strip() == "1"
 
 
 def process_cloud_pdf(
@@ -386,6 +349,7 @@ def process_cloud_pdf(
             )
 
             report("question_extraction")
+            parser_started = time.monotonic()
 
             questions = _parse_upload_questions(
                 contents,
@@ -401,9 +365,10 @@ def process_cloud_pdf(
 
             logger.info(
                 "cloud=question_extraction status=completed "
-                "exam=%s questions=%d",
+                "exam=%s questions=%d duration_seconds=%.2f",
                 exam_id,
                 len(questions),
+                time.monotonic() - parser_started,
             )
 
             report("question_crops")
@@ -411,7 +376,7 @@ def process_cloud_pdf(
             crop_directory = work_directory / "crops"
             crop_images: dict[str, bytes] = {}
 
-            auto_media_ids: set[str] = set()
+            media_started = time.monotonic()
 
             normalized_pages = (
                 ocr_pages
@@ -419,37 +384,8 @@ def process_cloud_pdf(
                 else []
             )
 
-            with PDF_LOCK:
-                reconcile_scan_choices(
-                    pdf_path,
-                    normalized_pages,
-                    questions,
-                    geometry_page_for=geometry_page_for,
-                )
-
-                recover_scan_blanks(
-                    pdf_path,
-                    normalized_pages,
-                    questions,
-                    geometry_page_for=geometry_page_for,
-                )
-
-                recover_inline_scan_blanks(
-                    pdf_path,
-                    normalized_pages,
-                    questions,
-                    geometry_page_for=geometry_page_for,
-                )
-
             for question in questions:
-                has_media = _has_image_markup(question)
-
-                auto_media_only = (
-                    has_media
-                    and not question.get("requires_source_image")
-                )
-
-                if has_media:
+                if _has_image_markup(question):
                     question["requires_source_image"] = True
 
                 _prepare_question(
@@ -460,9 +396,6 @@ def process_cloud_pdf(
                     ocr_pages=normalized_pages,
                     crop_images=crop_images,
                 )
-
-                if auto_media_only:
-                    auto_media_ids.add(question["id"])
 
             media_index = {}
 
@@ -497,6 +430,14 @@ def process_cloud_pdf(
                     capture,
                 )
 
+            logger.info(
+                "cloud=media_prepare status=completed images=%d bytes=%d "
+                "duration_seconds=%.2f",
+                len(crop_images),
+                sum(map(len, crop_images.values())),
+                time.monotonic() - media_started,
+            )
+
         exam = {
             "id": exam_id,
             "name": name,
@@ -524,17 +465,6 @@ def process_cloud_pdf(
                 ),
             },
         }
-
-        # Only fresh bundles are eligible for optional crop deferral.
-        if _defer_review_enabled():
-            defer_review_crops(
-                exam,
-                questions,
-                crop_images,
-                _project_for_crop_policy,
-                auto_media_ids=auto_media_ids,
-                media_key=MEDIA_KEY,
-            )
 
         try:
             checkpoint.save(

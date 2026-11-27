@@ -253,6 +253,7 @@ class CloudParserReviewTests(unittest.TestCase):
             TOKEN,
         )
 
+    @patch.dict("os.environ", {"QUIZPDF_EAGER_REVIEW_CROPS": "1"})
     def test_report_persists_and_resumes_without_ocr(self):
         with (
             patch(

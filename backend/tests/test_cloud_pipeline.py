@@ -278,6 +278,7 @@ class CloudPipelineTests(unittest.TestCase):
     @patch(
         "backend.cloud_pipeline.recognize_pdf"
     )
+    @patch.dict("os.environ", {"QUIZPDF_EAGER_REVIEW_CROPS": "1"})
     def test_cropped_image_is_prepared_for_storage(
         self,
         mock_ocr,

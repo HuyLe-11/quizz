@@ -276,6 +276,7 @@ export async function cropQuestionImage(
         {
             method: "POST",
         },
+        EXAM_LOAD_TIMEOUT_MS,
     );
 
     return {

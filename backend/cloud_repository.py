@@ -138,14 +138,51 @@ class CloudRepository:
             headers.update(extra_headers)
 
         try:
-            response = self.client.request(
-                method,
-                f"{self.base_url}{path}",
-                headers=headers,
-                params=params,
-                json=json_data,
-                content=content,
-            )
+            # Stream large Storage bodies without changing a single byte.
+            # An owned client gets a fresh connection for each large POST;
+            # an injected client is preserved for testing and custom transport.
+            if (
+                method == "POST"
+                and path.startswith("/storage/v1/object/")
+                and isinstance(content, bytes)
+                and len(content) >= 64 * 1024
+                and json_data is None
+            ):
+                headers["Content-Length"] = str(len(content))
+                headers["Connection"] = "close"
+                chunks = (
+                    content[offset:offset + 64 * 1024]
+                    for offset in range(0, len(content), 64 * 1024)
+                )
+                if self._owns_client:
+                    with httpx.Client(
+                        timeout=self.client.timeout,
+                        follow_redirects=False,
+                    ) as fresh:
+                        response = fresh.request(
+                            method,
+                            f"{self.base_url}{path}",
+                            headers=headers,
+                            params=params,
+                            content=chunks,
+                        )
+                else:
+                    response = self.client.request(
+                        method,
+                        f"{self.base_url}{path}",
+                        headers=headers,
+                        params=params,
+                        content=chunks,
+                    )
+            else:
+                response = self.client.request(
+                    method,
+                    f"{self.base_url}{path}",
+                    headers=headers,
+                    params=params,
+                    json=json_data,
+                    content=content,
+                )
         except httpx.RequestError as exc:
             raise CloudRepositoryError(
                 f"Could not reach Supabase: {type(exc).__name__}"
