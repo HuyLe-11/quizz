@@ -17,6 +17,7 @@ import requests
 from urllib3.exceptions import ReadTimeoutError
 
 from . import paddle_client as client
+from .ocr_transport import prepare_transport, validate_transport_batches
 from .registered_ocr_context import (
     remember_completed_batch,
     remember_supplemental_batch,
@@ -880,12 +881,18 @@ def recognize_pdf(
             )
         )
 
+        normalized, transport = prepare_transport(
+            normalized, workdir / "transport.pdf", max_bytes
+        )
+
         batches = client._batches(
             normalized,
             workdir,
             max_pages=max_pages,
             max_bytes=max_bytes,
         )
+
+        validate_transport_batches(batches, max_bytes)
 
         journal = None
 
@@ -942,6 +949,9 @@ def recognize_pdf(
                 "alternate_options":
                     _optional_payload(alternate),
             }
+
+            if transport is not None:
+                plan["transport"] = transport
 
             fingerprint = hashlib.sha256(
                 json.dumps(
