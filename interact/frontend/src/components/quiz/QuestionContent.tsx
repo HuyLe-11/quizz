@@ -10,6 +10,7 @@ import "highlight.js/styles/github-dark.css";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { parseFlatTable } from "../../utils/flatTable";
+import { splitBareMath, normalizeMathProse } from "../../utils/displayMath";
 import { splitUnderlineRuns } from "../../utils/underlineRuns";
 
 hljs.registerLanguage("javascript", javascript);
@@ -305,10 +306,16 @@ function renderPlainText(
 
     lines.forEach((line, index) => {
         result.push(
-            ...renderTextLine(
-                line,
-                `${key}-line-${index}`,
-            ),
+            ...splitBareMath(line).flatMap<React.ReactNode>((run, ri) => {
+                const id = `${key}-line-${index}-${ri}`;
+                if (!run.math) return renderTextLine(run.text, id);
+                try {
+                    const html = katex.renderToString(run.text, { throwOnError: true, trust: false });
+                    return [<span key={id} dangerouslySetInnerHTML={{ __html: html }} />];
+                } catch {
+                    return renderTextLine(run.text, id);
+                }
+            }),
         );
 
         if (index !== lines.length - 1) {
@@ -331,7 +338,7 @@ function parseInline(
     const result: React.ReactNode[] = [];
 
     const tokens =
-        /\$\$([\s\S]*?)\$\$|\$([^\n$]+?)\$|!\[(.*?)\]\((.*?)\)|(<table\b[^>]*>[\s\S]*?<\/table\s*>)|(<div\b[^>]*>\s*<img\b[^>]*>\s*<\/div\s*>|<img\b[^>]*>)|<(sub|sup)>([^<>]*)<\/\7\s*>|<div\s+style=["']text-align:\s*center;?["']\s*>([^<>]*)<\/div\s*>/gi;
+        /\$\$([\s\S]*?)\$\$|\$([^\n$]+?)\$|!\[(.*?)\]\((.*?)\)|(<table\b[^>]*>[\s\S]*?<\/table\s*>)|(<div\b[^>]*>\s*<img\b[^>]*>\s*<\/div\s*>|<img\b[^>]*>)|<(sub|sup)>([^<>]*)<\/\7\s*>|<div\s+style=["']text-align:\s*center;?["']\s*>([^<>]*)<\/div\s*>|\\\(([^\n]*?)\\\)|\\\[([\s\S]*?)\\\]|`([^`\n]+)`/gi;
 
     const image = (path: string | undefined, key: string) => {
         const url = path && Object.prototype.hasOwnProperty.call(inlineImages, path) ? inlineImages[path] : undefined;
@@ -357,9 +364,9 @@ function parseInline(
             );
         }
 
-        if (match[1] !== undefined) {
+        if (match[1] !== undefined || match[11] !== undefined) {
             const html = katex.renderToString(
-                match[1],
+                normalizeMathProse(match[1] ?? match[11]),
                 {
                     displayMode: true,
                     throwOnError: false,
@@ -377,10 +384,10 @@ function parseInline(
                 />,
             );
         } else if (
-            match[2] !== undefined
+            match[2] !== undefined || match[10] !== undefined
         ) {
             const html = katex.renderToString(
-                match[2],
+                normalizeMathProse(match[2] ?? match[10]),
                 {
                     displayMode: false,
                     throwOnError: false,
@@ -407,10 +414,10 @@ function parseInline(
             } else {
                 result.push(<div key={`${keyPrefix}-${index}-table`} className="my-3 overflow-x-auto">
                     <table className="w-full border-collapse text-sm"><tbody>
-                        {rows.map((row, ri) => <tr key={ri}>{row.map((cell, ci) => {
-                            const Cell = cell.header ? "th" : "td";
-                            return <Cell key={ci} className="border border-[var(--color-border)] p-2">{parseInline(cell.text, `${keyPrefix}-${index}-${ri}-${ci}`, inlineImages)}</Cell>;
-                        })}</tr>)}
+                    {rows.map((row, ri) => <tr key={ri}>{row.map((cell, ci) => {
+                        const Cell = cell.header ? "th" : "td";
+                        return <Cell key={ci} className="border border-[var(--color-border)] p-2">{parseInline(cell.text, `${keyPrefix}-${index}-${ri}-${ci}`, inlineImages)}</Cell>;
+                    })}</tr>)}
                     </tbody></table>
                 </div>);
             }
@@ -421,7 +428,9 @@ function parseInline(
             const Tag = match[7].toLowerCase() === "sub" ? "sub" : "sup";
             result.push(<Tag key={`${keyPrefix}-${index}-script`}>{match[8]}</Tag>);
         } else if (match[9] !== undefined) {
-            result.push(<div key={`${keyPrefix}-${index}-center`} className="text-center">{match[9]}</div>);
+            result.push(<div key={`${keyPrefix}-${index}-center`} className="text-center">{parseInline(match[9], `${keyPrefix}-${index}-center`, inlineImages)}</div>);
+        } else if (match[12] !== undefined) {
+            result.push(<code key={`${keyPrefix}-${index}-code`}>{match[12]}</code>);
         }
 
         previous = tokens.lastIndex;

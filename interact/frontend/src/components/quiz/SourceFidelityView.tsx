@@ -37,7 +37,7 @@ function SourceImagePanel({
                           }: {
     question: Question;
 }) {
-    const [open, setOpen] = useState(Boolean(question.question_image_url && missingMedia(question)));
+    const [open, setOpen] = useState(Boolean(question.question_image_url && (missingMedia(question) || question.formula_review?.length)));
 
     const [imageUrl, setImageUrl] = useState(
         question.question_image_url || "",
@@ -106,7 +106,7 @@ function SourceImagePanel({
             aria-label="Đối chiếu định dạng PDF gốc"
         >
             <p className="text-sm font-medium text-[var(--color-text)]">
-                Đối chiếu câu hỏi với PDF gốc
+                {question.formula_review?.length ? "Công thức cần đối chiếu PDF gốc" : "Đối chiếu câu hỏi với PDF gốc"}
             </p>
 
             <p className="mt-1 text-sm text-[var(--color-text-secondary)]">

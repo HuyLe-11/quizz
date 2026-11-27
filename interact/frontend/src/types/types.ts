@@ -28,6 +28,7 @@ export interface Question {
   response_mode?: "true_false" | "review" | "image_choice";
   inline_images?: Record<string, string>;
   requires_review?: boolean;
+  formula_review?: string[];
   requires_source_image?: boolean;
   statements?: { label: string; content: string; correct_answer: boolean | null }[];
   multiple_choice: boolean;

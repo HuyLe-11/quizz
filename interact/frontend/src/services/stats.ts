@@ -37,7 +37,7 @@ export function isQuestionComplete(question: Question, answer: UserAnswer | unde
 }
 
 export function canGradeQuestion(question: Question): boolean {
-  if (question.response_mode === "review") return false;
+  if (question.response_mode === "review" || question.formula_review?.length) return false;
   if (question.response_mode === "true_false") {
     const statements = question.statements ?? [];
     return statements.length > 0 && statements.every((s) => typeof s.correct_answer === "boolean");
