@@ -1,3 +1,5 @@
+import { requireSupabase } from "./supabase";
+
 /**
  * API service layer for communicating with the FastAPI backend.
  * Supports authenticated requests and asynchronous PDF jobs.
@@ -370,11 +372,133 @@ export async function uploadPdf(
 
 // Asynchronous Request-Reply: submit a new upload job.
 
+async function pdfDigest(blob: Blob): Promise<string> {
+    const digest = await crypto.subtle.digest(
+        "SHA-256",
+        await blob.arrayBuffer(),
+    );
+
+    return Array.from(
+        new Uint8Array(digest),
+        byte => byte.toString(16).padStart(2, "0"),
+    ).join("");
+}
+
+async function createDirectUploadJob(
+    file: File,
+    model: string,
+    signal?: AbortSignal,
+): Promise<UploadJob> {
+
+    if (file.size < 1 || file.size > 30 * 1024 * 1024) {
+        throw new Error("Dung l??ng PDF kh?ng h?p l?.");
+    }
+
+    const supabase = requireSupabase();
+
+    const {
+        data: { session },
+        error: sessionError,
+    } = await supabase.auth.getSession();
+
+    if (sessionError || !session) {
+        throw new Error("Phi?n ??ng nh?p kh?ng h?p l?.");
+    }
+
+    const spec = {
+        filename: file.name,
+        model,
+        sha256: await pdfDigest(file),
+        size: file.size,
+    };
+
+    signal?.throwIfAborted();
+
+    const plan = await fetchApi<{
+        exam_id: string;
+        source_path: string;
+    }>("/upload/direct-plan", {
+        method: "POST",
+        body: JSON.stringify(spec),
+        signal,
+    });
+
+    if (
+        plan.source_path !==
+        `${session.user.id}/pdfs/${plan.exam_id}.pdf`
+    ) {
+        throw new Error("???ng d?n PDF kh?ng h?p l?.");
+    }
+
+    signal?.throwIfAborted();
+
+    const bucket = supabase.storage.from("quizpdf-private");
+    const started = performance.now();
+
+    const { error } = await bucket.upload(
+        plan.source_path,
+        file,
+        {
+            contentType: "application/pdf",
+            upsert: false,
+        },
+    );
+
+    signal?.throwIfAborted();
+
+    if (error) {
+        // Retry or uncertain response: reuse only exact bytes.
+        // Never overwrite or delete an existing source object.
+        const {
+            data,
+            error: downloadError,
+        } = await bucket.download(plan.source_path);
+
+        if (
+            downloadError
+            || !data
+            || data.size !== file.size
+            || await pdfDigest(data) !== spec.sha256
+        ) {
+            throw new Error(
+                `Kh?ng th? upload PDF: ${error.message}`,
+            );
+        }
+    }
+
+    console.info(
+        "quizpdf:direct_source seconds=",
+        (performance.now() - started) / 1000,
+    );
+
+    signal?.throwIfAborted();
+
+    return fetchApi<UploadJob>(
+        "/upload/direct-jobs",
+        {
+            method: "POST",
+            body: JSON.stringify({
+                ...spec,
+                exam_id: plan.exam_id,
+            }),
+            signal,
+        },
+        UPLOAD_TIMEOUT_MS,
+    );
+}
+
 export async function createUploadJob(
     file: File,
     model = "PaddleOCR-VL-1.6",
     signal?: AbortSignal,
 ): Promise<UploadJob> {
+    if (
+        import.meta.env.VITE_DIRECT_PDF_UPLOAD === "1"
+        && usesUploadJobs()
+    ) {
+        return createDirectUploadJob(file, model, signal);
+    }
+
     return fetchApi<UploadJob>(
         "/upload/jobs",
         {

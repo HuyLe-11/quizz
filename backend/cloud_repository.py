@@ -626,6 +626,7 @@ class CloudRepository:
         crop_images: Mapping[str, bytes] | None = None,
         *,
         resume_existing: bool = False,
+        source_preuploaded: bool = False,
     ) -> dict[str, Any]:
         """Persist only missing objects, then insert exam metadata.
 
@@ -755,12 +756,15 @@ class CloudRepository:
         # Fresh uploads use the original POST-only behavior.
         # Checkpoint retries verify objects before uploading.
         try:
-            self._ensure_object(
-                pdf_path,
-                pdf_contents,
-                "application/pdf",
-                check_existing=resume_existing,
-            )
+            if source_preuploaded:
+                logger.info("cloud=storage_source status=direct_reused object=%s", pdf_path)
+            else:
+                self._ensure_object(
+                    pdf_path,
+                    pdf_contents,
+                    "application/pdf",
+                    check_existing=resume_existing,
+                )
 
             self._upload_images_concurrently(
                 image_uploads,
@@ -797,7 +801,7 @@ class CloudRepository:
                 # On resume, objects may predate this attempt.
                 try:
                     paths = [
-                        pdf_path,
+                        *(() if source_preuploaded else (pdf_path,)),
                         *(
                             path
                             for path, _, _ in image_uploads

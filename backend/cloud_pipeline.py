@@ -243,6 +243,8 @@ def process_cloud_pdf(
     user_id: str,
     access_token: str,
     progress: Progress | None = None,
+    *,
+    direct_exam_id: str | None = None,
 ) -> dict:
     """Prepare and persist a PDF, reusing owner-scoped OCR work on retry."""
 
@@ -271,6 +273,9 @@ def process_cloud_pdf(
 
     cached = checkpoint.load()
 
+    if cached is not None and direct_exam_id and cached.exam["id"] != direct_exam_id:
+        raise ValueError("Direct upload no longer matches the checkpoint; request a new plan.")
+
     if cached is not None:
         # Never alter a previously prepared checkpoint bundle.
         exam = cached.exam
@@ -294,7 +299,7 @@ def process_cloud_pdf(
         )
 
     else:
-        exam_id = str(uuid.uuid4())
+        exam_id = str(uuid.UUID(direct_exam_id)) if direct_exam_id else str(uuid.uuid4())
         name = Path(filename).stem.strip() or "Bài trắc nghiệm PDF"
 
         logger.info(
@@ -520,6 +525,7 @@ def process_cloud_pdf(
             contents,
             crop_images,
             resume_existing=(cached is not None),
+            **({"source_preuploaded": True} if direct_exam_id else {}),
         )
 
     checkpoint.delete()

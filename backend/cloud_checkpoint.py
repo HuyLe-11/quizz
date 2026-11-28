@@ -46,10 +46,22 @@ class CloudOCRCheckpoint:
         model: str,
         pdf_contents: bytes,
     ) -> None:
+        self._initialize(user_id, filename, model, hashlib.sha256(pdf_contents).hexdigest())
+
+    @classmethod
+    def from_digest(cls, user_id, filename, model, source_sha256):
+        if len(source_sha256) != 64 or any(c not in "0123456789abcdef" for c in source_sha256):
+            raise ValueError("Invalid source SHA-256")
+
+        instance = cls.__new__(cls)
+        instance._initialize(user_id, filename, model, source_sha256)
+        return instance
+
+    def _initialize(self, user_id, filename, model, source_sha256):
         self.user_id = str(UUID(user_id))
         self.filename = filename
         self.model = model
-        self.source_sha256 = hashlib.sha256(pdf_contents).hexdigest()
+        self.source_sha256 = source_sha256
 
         identity = json.dumps(
             {

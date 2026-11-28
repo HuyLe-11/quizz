@@ -833,3 +833,195 @@ def list_attempts(
         "success": True,
         "data": attempts,
     }
+
+
+# Direct-upload path: the backend chooses the object identifier
+# and never trusts a caller-supplied Storage path.
+
+class DirectUploadSpec(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    model: str
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    size: int = Field(ge=1, le=30 * 1024 * 1024)
+
+
+class DirectUploadJobSpec(DirectUploadSpec):
+    exam_id: uuid.UUID
+
+
+def _direct_plan(owner_id: str, payload: DirectUploadSpec) -> str:
+    import json
+
+    try:
+        from backend.cloud_checkpoint import CloudOCRCheckpoint
+        from backend.network.main import ALLOWED_MODELS
+    except ModuleNotFoundError as exc:
+        if exc.name != "backend":
+            raise
+        from cloud_checkpoint import CloudOCRCheckpoint
+        from network.main import ALLOWED_MODELS
+
+    if (
+        payload.model not in ALLOWED_MODELS
+        or not payload.filename.lower().endswith(".pdf")
+    ):
+        raise HTTPException(
+            400,
+            "PDF ho?c m? h?nh OCR kh?ng h?p l?.",
+        )
+
+    checkpoint = CloudOCRCheckpoint.from_digest(
+        owner_id,
+        payload.filename,
+        payload.model,
+        payload.sha256,
+    )
+
+    cached = checkpoint.load()
+
+    if cached is not None:
+        return str(uuid.UUID(cached.exam["id"]))
+
+    # Stable identifier for retries of the same upload.
+    return str(uuid.uuid5(
+        uuid.UUID(owner_id),
+        json.dumps([
+            "quizpdf-direct-v1",
+            payload.filename,
+            payload.model,
+            payload.sha256,
+        ], ensure_ascii=False),
+    ))
+
+
+@app.post("/api/upload/direct-plan")
+def create_direct_plan(
+    payload: DirectUploadSpec,
+    identity: CurrentIdentity,
+):
+    exam_id = _direct_plan(identity[0], payload)
+
+    return {
+        "success": True,
+        "data": {
+            "exam_id": exam_id,
+            "source_path": f"{identity[0]}/pdfs/{exam_id}.pdf",
+        },
+    }
+
+
+def _run_direct_upload(
+    payload: DirectUploadJobSpec,
+    identity: Identity,
+    progress: Progress,
+):
+    import hashlib
+
+    owner_id, token = identity
+    exam_id = str(payload.exam_id)
+
+    if _direct_plan(owner_id, payload) != exam_id:
+        raise HTTPException(
+            409,
+            "Phi?n upload ?? thay ??i. H?y t?o l?i k? ho?ch upload.",
+        )
+
+    path = f"{owner_id}/pdfs/{exam_id}.pdf"
+
+    with CloudRepository(owner_id, token) as repository:
+        existing = repository.get_exam_record(exam_id)
+
+        if existing is not None:
+            if (
+                existing.get("source_sha256") != payload.sha256
+                or existing.get("source_path") != path
+                or existing.get("source_file") != payload.filename
+                or (existing.get("extra") or {}).get("ocr_model") != payload.model
+            ):
+                raise HTTPException(
+                    409,
+                    "?? thi kh?ng kh?p d? li?u ngu?n.",
+                )
+
+            return {
+                "exam_id": exam_id,
+                "title": existing["name"],
+                "question_count": len(existing.get("questions") or []),
+            }
+
+        started = time.monotonic()
+
+        contents = repository.download_object(path)
+
+        if (
+            len(contents) != payload.size
+            or not contents.startswith(b"%PDF-")
+            or hashlib.sha256(contents).hexdigest() != payload.sha256
+        ):
+            raise HTTPException(
+                422,
+                "PDF tr?n Storage kh?ng kh?p d? li?u ?? ch?n.",
+            )
+
+        logger.info(
+            "cloud=direct_source status=verified bytes=%d duration_seconds=%.2f",
+            len(contents),
+            time.monotonic() - started,
+        )
+
+    return process_cloud_pdf(
+        contents,
+        payload.filename,
+        payload.model,
+        owner_id,
+        token,
+        progress,
+        direct_exam_id=exam_id,
+    )
+
+
+@app.post("/api/upload/direct-jobs", status_code=202)
+def create_direct_job(
+    payload: DirectUploadJobSpec,
+    request: Request,
+    response: Response,
+    identity: CurrentIdentity,
+):
+    if os.getenv("VERCEL"):
+        raise HTTPException(
+            503,
+            "Upload jobs y?u c?u backend ch?y li?n t?c.",
+        )
+
+    if _direct_plan(identity[0], payload) != str(payload.exam_id):
+        raise HTTPException(
+            409,
+            "Phi?n upload kh?ng h?p l?.",
+        )
+
+    try:
+        job = request.app.state.cloud_jobs.submit(
+            identity[0],
+            lambda progress: _run_direct_upload(
+                payload,
+                identity,
+                progress,
+            ),
+        )
+    except UploadQueueFull as exc:
+        raise HTTPException(
+            429,
+            "H?ng ??i PDF ?? ??y.",
+            headers={"Retry-After": "5"},
+        ) from exc
+
+    response.headers["Location"] = (
+        f"/api/upload/jobs/{job['job_id']}"
+    )
+    response.headers["Retry-After"] = "2"
+    response.headers["Cache-Control"] = "no-store"
+
+    return {
+        "success": True,
+        "data": job,
+    }
