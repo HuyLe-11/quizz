@@ -7,9 +7,13 @@ from dataclasses import dataclass, asdict
 
 
 def _fold(text: str) -> str:
+
     text = text.casefold().replace("đ", "d")
 
-    text = unicodedata.normalize("NFKD", text)
+    text = unicodedata.normalize(
+        "NFKD",
+        text,
+    )
 
     return " ".join(
         "".join(
@@ -78,6 +82,7 @@ RULES = {
 
 @dataclass(frozen=True)
 class TypeDecision:
+
     question_type: str
     confidence: str
     evidence: tuple[str, ...]
@@ -92,9 +97,6 @@ def classify_question(question: dict) -> TypeDecision:
     """Classify a parsed question without modifying its contents."""
 
     # Shared passages must not be treated as instructions.
-    # The existing parser appends context directives after
-    # the section instruction.
-
     instruction = question.get(
         "section_instruction"
     ) or ""
@@ -124,31 +126,38 @@ def classify_question(question: dict) -> TypeDecision:
     issues = []
 
     if len(explicit) > 1:
+
         return TypeDecision(
             "unknown",
             "low",
             tuple(
-                "instruction:" + x
-                for x in explicit
+                "instruction:" + kind
+                for kind in explicit
             ),
             ("conflicting_instructions",),
             True,
         )
 
     if explicit:
+
         kind = explicit[0]
         confidence = "high"
-        evidence = ("instruction:" + kind,)
+        evidence = (
+            "instruction:" + kind,
+        )
 
     elif legacy == "matching" and pairs:
+
         kind = "matching"
         confidence = "medium"
+
         evidence = (
             "legacy:matching",
             "structure:match_pairs",
         )
 
     elif legacy == "mcp" and len(options) >= 2:
+
         kind = (
             "multiple_choice"
             if question.get("multiple_choice") is True
@@ -167,22 +176,39 @@ def classify_question(question: dict) -> TypeDecision:
         legacy == "fill_in"
         and not options
         and not pairs
-        and not question.get("requires_source_image")
+        and (
+            not question.get("requires_source_image")
+            or question.get(
+                "source_format_review_only"
+            ) is True
+        )
     ):
+
+        # A formatting warning does not invalidate an
+        # otherwise inferred short-answer response.
         kind = "short_answer"
         confidence = "low"
-        evidence = ("legacy:fill_in",)
+
+        evidence = (
+            "legacy:fill_in",
+        )
 
         issues.append(
             "answer_format_unverified"
         )
 
     else:
+
         kind = "unknown"
         confidence = "low"
-        evidence = ("structure:insufficient",)
 
-        issues.append("type_unresolved")
+        evidence = (
+            "structure:insufficient",
+        )
+
+        issues.append(
+            "type_unresolved"
+        )
 
     if kind in {
         "single_choice",
@@ -190,14 +216,16 @@ def classify_question(question: dict) -> TypeDecision:
     }:
 
         if len(options) < 2:
+
             issues.append(
                 "missing_choice_structure"
             )
 
         else:
+
             labels = [
-                o.get("label")
-                for o in options
+                option.get("label")
+                for option in options
             ]
 
             expected = list(
@@ -206,11 +234,11 @@ def classify_question(question: dict) -> TypeDecision:
 
             if labels != expected or any(
                 not any(
-                    isinstance(b.get("value"), str)
-                    and b["value"].strip()
-                    for b in o.get("content", [])
+                    isinstance(block.get("value"), str)
+                    and block["value"].strip()
+                    for block in option.get("content", [])
                 )
-                for o in options
+                for option in options
             ):
                 issues.append(
                     "incomplete_choice_structure"
@@ -226,20 +254,21 @@ def classify_question(question: dict) -> TypeDecision:
 
     elif kind == "true_false":
 
-        # The statement model will be introduced in D.6.
-        # Classification does not imply statement extraction.
-
         issues.append(
             "statement_extraction_pending"
         )
 
     elif kind == "matching" and not pairs:
-        issues.append("missing_match_pairs")
+
+        issues.append(
+            "missing_match_pairs"
+        )
 
     elif (
         kind in {"short_answer", "essay"}
         and (options or pairs)
     ):
+
         issues.append(
             "response_structure_conflict"
         )

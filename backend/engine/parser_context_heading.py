@@ -7,7 +7,7 @@ from typing import Callable
 
 _VI = re.compile(
     r"^\s*(?:#{1,6}\s+)?"
-    r"(?P<prefix>(?:Sử dụng|Dùng|Dựa vào|Đọc|Quan sát|Xét)\s+"
+    r"(?P<prefix>(?:Sử\s*dụng|Dùng|Dựa\s*vào|Đọc|Quan\s*sát|Xét)\s+"
     r"(?:các\s+)?"
     r"(?:thông tin|dữ kiện|dữ liệu|đoạn văn|bảng(?: số liệu)?|"
     r"hình(?: vẽ)?|sơ đồ|biểu đồ)\s+"
@@ -78,6 +78,7 @@ def expand_context_heading(
     span = f"{first}-{last}"
 
     if vietnamese:
+
         alternatives = (
             f"Sử dụng thông tin sau cho câu {span}:",
             f"Sử dụng thông tin sau để trả lời các câu {span}:",
@@ -86,20 +87,22 @@ def expand_context_heading(
         )
 
     else:
+
         alternatives = (
             f"Use the following information to answer questions {span}:",
             f"Use the following information for questions {span}:",
             f"Read the following passage and answer questions {span}:",
         )
 
-    # Prefer the original wording, then the original directive with a
-    # normalized range, before falling back to an equivalent directive.
+    # Prefer the original wording and preserve the body.
     for candidate in (
         original,
         f"{match['prefix']}{span}:",
         *alternatives,
     ):
+
         if recognizes_range(candidate):
+
             if not body and candidate == original:
                 return [line]
 
@@ -109,5 +112,4 @@ def expand_context_heading(
                 else [candidate]
             )
 
-    # Do not modify the line if the installed locator cannot consume it.
     return [line]
