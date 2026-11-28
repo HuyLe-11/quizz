@@ -12,6 +12,7 @@ import "katex/dist/katex.min.css";
 import { parseFlatTable } from "../../utils/flatTable";
 import { splitBareMath, normalizeMathProse } from "../../utils/displayMath";
 import { splitUnderlineRuns } from "../../utils/underlineRuns";
+import { reflowPdfText } from "../../utils/pdfTextReflow";
 
 hljs.registerLanguage("javascript", javascript);
 hljs.registerLanguage("python", python);
@@ -306,16 +307,36 @@ function renderPlainText(
 
     lines.forEach((line, index) => {
         result.push(
-            ...splitBareMath(line).flatMap<React.ReactNode>((run, ri) => {
-                const id = `${key}-line-${index}-${ri}`;
-                if (!run.math) return renderTextLine(run.text, id);
-                try {
-                    const html = katex.renderToString(run.text, { throwOnError: true, trust: false });
-                    return [<span key={id} dangerouslySetInnerHTML={{ __html: html }} />];
-                } catch {
-                    return renderTextLine(run.text, id);
-                }
-            }),
+            ...splitBareMath(line).flatMap<React.ReactNode>(
+                (run, ri) => {
+                    const id = `${key}-line-${index}-${ri}`;
+
+                    if (!run.math) {
+                        return renderTextLine(run.text, id);
+                    }
+
+                    try {
+                        const html = katex.renderToString(
+                            run.text,
+                            {
+                                throwOnError: true,
+                                trust: false,
+                            },
+                        );
+
+                        return [
+                            <span
+                                key={id}
+                                dangerouslySetInnerHTML={{
+                                    __html: html,
+                                }}
+                            />,
+                        ];
+                    } catch {
+                        return renderTextLine(run.text, id);
+                    }
+                },
+            ),
         );
 
         if (index !== lines.length - 1) {
@@ -340,11 +361,37 @@ function parseInline(
     const tokens =
         /\$\$([\s\S]*?)\$\$|\$([^\n$]+?)\$|!\[(.*?)\]\((.*?)\)|(<table\b[^>]*>[\s\S]*?<\/table\s*>)|(<div\b[^>]*>\s*<img\b[^>]*>\s*<\/div\s*>|<img\b[^>]*>)|<(sub|sup)>([^<>]*)<\/\7\s*>|<div\s+style=["']text-align:\s*center;?["']\s*>([^<>]*)<\/div\s*>|\\\(([^\n]*?)\\\)|\\\[([\s\S]*?)\\\]|`([^`\n]+)`/gi;
 
-    const image = (path: string | undefined, key: string) => {
-        const url = path && Object.prototype.hasOwnProperty.call(inlineImages, path) ? inlineImages[path] : undefined;
-        return url ? <img key={key} src={url} alt="Hình minh họa từ PDF" loading="lazy" className="my-2 max-w-full h-auto rounded bg-white" />
-            : <span key={key} className="text-sm text-[var(--color-text-muted)]">[Hình ảnh: xem ảnh PDF gốc]</span>;
+    const image = (
+        path: string | undefined,
+        key: string,
+    ) => {
+        const url =
+            path
+            && Object.prototype.hasOwnProperty.call(
+                inlineImages,
+                path,
+            )
+                ? inlineImages[path]
+                : undefined;
+
+        return url ? (
+            <img
+                key={key}
+                src={url}
+                alt="Hình minh họa từ PDF"
+                loading="lazy"
+                className="my-2 max-w-full h-auto rounded bg-white"
+            />
+        ) : (
+            <span
+                key={key}
+                className="text-sm text-[var(--color-text-muted)]"
+            >
+                [Hình ảnh: xem ảnh PDF gốc]
+            </span>
+        );
     };
+
     let previous = 0;
     let match: RegExpExecArray | null;
     let index = 0;
@@ -364,7 +411,10 @@ function parseInline(
             );
         }
 
-        if (match[1] !== undefined || match[11] !== undefined) {
+        if (
+            match[1] !== undefined
+            || match[11] !== undefined
+        ) {
             const html = katex.renderToString(
                 normalizeMathProse(match[1] ?? match[11]),
                 {
@@ -384,7 +434,8 @@ function parseInline(
                 />,
             );
         } else if (
-            match[2] !== undefined || match[10] !== undefined
+            match[2] !== undefined
+            || match[10] !== undefined
         ) {
             const html = katex.renderToString(
                 normalizeMathProse(match[2] ?? match[10]),
@@ -406,31 +457,113 @@ function parseInline(
         } else if (
             match[4] !== undefined
         ) {
-            result.push(image(match[4], `${keyPrefix}-${index}-image`));
-        } else if (match[5] !== undefined) {
+            result.push(
+                image(
+                    match[4],
+                    `${keyPrefix}-${index}-image`,
+                ),
+            );
+        } else if (
+            match[5] !== undefined
+        ) {
             const rows = parseFlatTable(match[5]);
+
             if (!rows) {
-                result.push(<span key={`${keyPrefix}-${index}-table-review`}>[Bảng phức tạp: xem PDF gốc] {match[5]}</span>);
+                result.push(
+                    <span
+                        key={`${keyPrefix}-${index}-table-review`}
+                    >
+                        [Bảng phức tạp: xem PDF gốc] {match[5]}
+                    </span>,
+                );
             } else {
-                result.push(<div key={`${keyPrefix}-${index}-table`} className="my-3 overflow-x-auto">
-                    <table className="w-full border-collapse text-sm"><tbody>
-                    {rows.map((row, ri) => <tr key={ri}>{row.map((cell, ci) => {
-                        const Cell = cell.header ? "th" : "td";
-                        return <Cell key={ci} className="border border-[var(--color-border)] p-2">{parseInline(cell.text, `${keyPrefix}-${index}-${ri}-${ci}`, inlineImages)}</Cell>;
-                    })}</tr>)}
-                    </tbody></table>
-                </div>);
+                result.push(
+                    <div
+                        key={`${keyPrefix}-${index}-table`}
+                        className="my-3 overflow-x-auto"
+                    >
+                        <table className="w-full border-collapse text-sm">
+                            <tbody>
+                            {rows.map((row, ri) => (
+                                <tr key={ri}>
+                                    {row.map((cell, ci) => {
+                                        const Cell = cell.header
+                                            ? "th"
+                                            : "td";
+
+                                        return (
+                                            <Cell
+                                                key={ci}
+                                                className="border border-[var(--color-border)] p-2"
+                                            >
+                                                {parseInline(
+                                                    cell.text,
+                                                    `${keyPrefix}-${index}-${ri}-${ci}`,
+                                                    inlineImages,
+                                                )}
+                                            </Cell>
+                                        );
+                                    })}
+                                </tr>
+                            ))}
+                            </tbody>
+                        </table>
+                    </div>,
+                );
             }
-        } else if (match[6] !== undefined) {
-            const src = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(match[6])?.[1];
-            result.push(image(src, `${keyPrefix}-${index}-image`));
-        } else if (match[7] !== undefined) {
-            const Tag = match[7].toLowerCase() === "sub" ? "sub" : "sup";
-            result.push(<Tag key={`${keyPrefix}-${index}-script`}>{match[8]}</Tag>);
-        } else if (match[9] !== undefined) {
-            result.push(<div key={`${keyPrefix}-${index}-center`} className="text-center">{parseInline(match[9], `${keyPrefix}-${index}-center`, inlineImages)}</div>);
-        } else if (match[12] !== undefined) {
-            result.push(<code key={`${keyPrefix}-${index}-code`}>{match[12]}</code>);
+        } else if (
+            match[6] !== undefined
+        ) {
+            const src =
+                /\bsrc\s*=\s*["']([^"']+)["']/i
+                    .exec(match[6])?.[1];
+
+            result.push(
+                image(
+                    src,
+                    `${keyPrefix}-${index}-image`,
+                ),
+            );
+        } else if (
+            match[7] !== undefined
+        ) {
+            const Tag =
+                match[7].toLowerCase() === "sub"
+                    ? "sub"
+                    : "sup";
+
+            result.push(
+                <Tag
+                    key={`${keyPrefix}-${index}-script`}
+                >
+                    {match[8]}
+                </Tag>,
+            );
+        } else if (
+            match[9] !== undefined
+        ) {
+            result.push(
+                <div
+                    key={`${keyPrefix}-${index}-center`}
+                    className="text-center"
+                >
+                    {parseInline(
+                        match[9],
+                        `${keyPrefix}-${index}-center`,
+                        inlineImages,
+                    )}
+                </div>,
+            );
+        } else if (
+            match[12] !== undefined
+        ) {
+            result.push(
+                <code
+                    key={`${keyPrefix}-${index}-code`}
+                >
+                    {match[12]}
+                </code>,
+            );
         }
 
         previous = tokens.lastIndex;
@@ -544,8 +677,10 @@ export function QuestionContent({
                                 }: QuestionContentProps) {
     const renderedContent = useMemo(
         () => parseContent(
-            separateDialogue(
-                separateInstruction(content),
+            reflowPdfText(
+                separateDialogue(
+                    separateInstruction(content),
+                ),
             ),
             inlineImages,
         ),

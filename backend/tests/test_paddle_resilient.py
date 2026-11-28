@@ -360,6 +360,15 @@ class ResilientOCRTests(unittest.TestCase):
 
         self.get.assert_not_called()
 
+    def test_recovery_can_be_disabled(self):
+        self.post.return_value = submitted("j1")
+        self.get.side_effect = client.PaddleOCRTimeoutError("deadline")
+        with patch.dict("os.environ", {"PADDLEOCR_RECOVERY_TIMEOUT": "0"}):
+            with self.assertRaises(client.PaddleOCRTimeoutError):
+                self.recognize()
+        self.post.assert_called_once()
+        self.get.assert_called_once()
+
     def test_recovery_is_bounded(self):
         self.post.return_value = (
             submitted("j1")

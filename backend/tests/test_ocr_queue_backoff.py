@@ -70,11 +70,7 @@ class QueueTests(unittest.TestCase):
             timeout=(10, 180),
         )
 
-        post_patch = (
-            patch.object(r, "post_multipart")
-            if hasattr(r, "post_multipart")
-            else patch.object(r.requests, "post")
-        )
+        post_patch = patch.object(r.requests, "post")
 
         for name, p in (
             ("post", post_patch),
@@ -112,7 +108,6 @@ class QueueTests(unittest.TestCase):
 
         self.post.side_effect = [
             rejected(),
-            rejected(),
             submitted("j1"),
         ]
 
@@ -126,19 +121,19 @@ class QueueTests(unittest.TestCase):
 
         self.assertEqual(
             self.post.call_count,
-            3,
+            2,
         )
 
         self.assertEqual(
             self.defer.call_count,
-            2,
+            1,
         )
 
     def test_exhaustion_release_resume(self):
 
         self.post.side_effect = [
             rejected()
-            for _ in range(4)
+            for _ in range(2)
         ]
 
         with self.assertRaises(
@@ -154,7 +149,7 @@ class QueueTests(unittest.TestCase):
 
         self.assertEqual(
             self.post.call_count,
-            4,
+            2,
         )
 
         self.post.side_effect = [

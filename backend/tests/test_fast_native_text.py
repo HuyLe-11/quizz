@@ -49,6 +49,7 @@ class FastNativeTextTests(unittest.TestCase):
         incomplete=False,
         mixed=False,
         diagram=False,
+        header_rule=False,
         scan=False,
     ):
 
@@ -81,6 +82,9 @@ class FastNativeTextTests(unittest.TestCase):
                     text,
                     fontsize=12,
                 )
+
+                if header_rule:
+                    page.draw_line((40, 35), (page.rect.width - 40, 35))
 
                 if diagram:
                     page.draw_rect(
@@ -148,6 +152,13 @@ class FastNativeTextTests(unittest.TestCase):
             self.path.read_bytes(),
             original,
         )
+
+    @patch.object(recognizer, "recognize_pdf")
+    def test_header_rule_does_not_force_ocr(self, ocr):
+        self.write_pdf(header_rule=True)
+        _, raw = recognizer.recognize_pdf_smart(str(self.path), self.model)
+        self.assertEqual(raw["extraction_method"], "native_pdf_text")
+        ocr.assert_not_called()
 
     @patch.object(
         recognizer,

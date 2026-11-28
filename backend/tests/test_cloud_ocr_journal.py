@@ -75,6 +75,9 @@ class CloudOCRJournalTests(unittest.TestCase):
                     "PADDLEOCR_SUBMIT_MAX_ATTEMPTS":
                         "2",
 
+                    "PADDLEOCR_RECOVERY_TIMEOUT":
+                        "120",
+
                     "PADDLEOCR_EMPTY_TEXT_FALLBACK_MODEL":
                         "PP-OCRv6",
                 },

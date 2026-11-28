@@ -13,7 +13,7 @@ logger = logging.getLogger("quizpdf")
 _lock = threading.Lock()
 _not_before = 0.0
 
-MAX_RETRIES = 3
+MAX_RETRIES = 1
 
 QUEUE_MESSAGE = "\u4efb\u52a1\u63d0\u4ea4\u961f\u5217\u5df2\u6ee1\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5"
 

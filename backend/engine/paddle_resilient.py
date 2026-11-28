@@ -24,11 +24,6 @@ from .ocr_queue_backoff import (
     defer_submissions,
     wait_for_queue,
 )
-from .ocr_parallel_transport import (
-    post_multipart,
-    run_batches,
-    worker_count,
-)
 from .ocr_transport import prepare_transport, validate_transport_batches
 from .registered_ocr_context import (
     remember_completed_batch,
@@ -140,7 +135,7 @@ def _with_recovery(
         )
 
     except Exception as exc:
-        if not _recoverable(exc):
+        if recovery <= 0 or not _recoverable(exc):
             raise
 
         logger.warning(
@@ -165,6 +160,8 @@ def _poll(
     deadline,
 ):
     interval = 3.0
+    previous_state = None
+    started = time.monotonic()
 
     while True:
         response = client._get_with_retries(
@@ -190,6 +187,13 @@ def _poll(
             )
 
         state = status.get("state")
+
+        if state in {"pending", "running", "done", "failed"} and state != previous_state:
+            logger.info(
+                "paddleocr:poll job=%s state=%s elapsed_seconds=%.2f",
+                job_id, state, time.monotonic() - started,
+            )
+            previous_state = state
 
         if state == "done":
             urls = status.get("resultUrl")
@@ -355,7 +359,7 @@ def _submit_job(
 
         try:
             with open_submission_file(batch.path) as pdf:
-                response = post_multipart(
+                response = requests.post(
                     job_url,
                     headers=headers,
                     data={
@@ -889,9 +893,9 @@ def recognize_pdf(
         "300",
     )
 
-    recovery = client._positive_number(
-        "PADDLEOCR_RECOVERY_TIMEOUT",
-        "120",
+    recovery = (
+        0.0 if os.getenv("PADDLEOCR_RECOVERY_TIMEOUT", "120").strip() == "0"
+        else client._positive_number("PADDLEOCR_RECOVERY_TIMEOUT", "120")
     )
 
     if recovery > 300:
@@ -1053,33 +1057,6 @@ def recognize_pdf(
                 scope,
                 journal_path,
             )
-
-        workers = worker_count(
-            journal,
-            len(batches),
-        )
-
-        if workers > 1:
-
-            # Do not start new parallel work for
-            # an already ambiguous journal scope.
-
-            with journal._transaction() as conn:
-
-                blocked = conn.execute(
-                    "SELECT 1 FROM ocr_jobs "
-                    "WHERE scope = ? "
-                    "AND state = 'submitting' LIMIT 1",
-                    (journal.scope,),
-                ).fetchone()
-
-            if blocked:
-
-                raise JournalStateError(
-                    "Previous OCR submission is "
-                    "unconfirmed; repair the journal "
-                    "before parallel processing."
-                )
 
         def process(index, batch):
 
@@ -1246,11 +1223,8 @@ def recognize_pdf(
                 "jobs": history,
             }
 
-        for pages, info, job in run_batches(
-            batches,
-            process,
-            workers,
-        ):
+        for index, batch in enumerate(batches, 1):
+            pages, info, job = process(index, batch)
 
             all_pages.extend(pages)
 
