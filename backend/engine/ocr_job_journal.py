@@ -373,6 +373,10 @@ class OCRJobJournal:
             )
 
 
+    def release_rejected(self, key: str, claim_id: str) -> None:
+        """Release a claim only after an explicit unaccepted rejection."""
+        self.release_unconnected(key, claim_id)
+
     def release_unconnected(
         self,
         key: str,

@@ -90,6 +90,13 @@ def _public_failure(error: Exception) -> tuple[int, str]:
         )
 
     if isinstance(error, PaddleOCRAPIError):
+        if getattr(error, "provider_code", None) == 10010:
+            return (
+                503,
+                "PaddleOCR queue is full. Please retry later. "
+                "Completed batches are preserved.",
+            )
+
         if error.status_code == 429:
             return (
                 503,

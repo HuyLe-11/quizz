@@ -17,6 +17,18 @@ import requests
 from urllib3.exceptions import ReadTimeoutError
 
 from . import paddle_client as client
+from .ocr_queue_backoff import (
+    MAX_RETRIES as QUEUE_RETRIES,
+    QueueFullError,
+    is_queue_full,
+    defer_submissions,
+    wait_for_queue,
+)
+from .ocr_parallel_transport import (
+    post_multipart,
+    run_batches,
+    worker_count,
+)
 from .ocr_transport import prepare_transport, validate_transport_batches
 from .registered_ocr_context import (
     remember_completed_batch,
@@ -324,7 +336,11 @@ def _submit_job(
         json.dumps(payload),
     )
 
-    for attempt in range(1, attempts + 1):
+    attempt = 1
+    queue_rejections = 0
+
+    while attempt <= attempts:
+        wait_for_queue()
         started = time.monotonic()
 
         logger.info(
@@ -339,7 +355,7 @@ def _submit_job(
 
         try:
             with open_submission_file(batch.path) as pdf:
-                response = requests.post(
+                response = post_multipart(
                     job_url,
                     headers=headers,
                     data={
@@ -402,7 +418,7 @@ def _submit_job(
                 )
 
                 time.sleep(delay)
-
+                attempt += 1
                 continue
 
             if kind == "connect_timeout":
@@ -440,6 +456,27 @@ def _submit_job(
                 "submit",
                 status,
             )
+
+        if is_queue_full(response):
+
+            queue_rejections += 1
+            delay = defer_submissions(queue_rejections)
+            retry = queue_rejections <= QUEUE_RETRIES
+
+            logger.warning(
+                "paddleocr:queue status=full code=10010 "
+                "rejection=%d retry=%s cooldown=%.1f",
+                queue_rejections,
+                retry,
+                delay,
+            )
+
+            response.close()
+
+            if retry:
+                continue
+
+            raise QueueFullError()
 
         if not response.ok:
             logger.warning(
@@ -493,6 +530,13 @@ def _submit_job(
                 "submission outcome unknown."
             )
 
+        logger.info(
+            "paddleocr:submit status=accepted "
+            "first_page=%d duration_seconds=%.2f",
+            batch.start_page + 1,
+            time.monotonic() - started,
+        )
+
         return str(job_id)
 
     raise AssertionError(
@@ -543,6 +587,20 @@ def _process_batch(
                     headers=headers,
                     timeout=timeout,
                 )
+
+            except QueueFullError:
+
+                journal.release_rejected(
+                    key,
+                    record.claim_id,
+                )
+
+                logger.info(
+                    "paddleocr:journal "
+                    "status=queue_rejected_released"
+                )
+
+                raise
 
             except (UnconnectedSubmissionError, LocalSubmissionError):
                 journal.release_unconnected(
@@ -666,6 +724,8 @@ def _process_batch(
         min(timeout[1], 30.0),
     )
 
+    poll_started = time.monotonic()
+
     try:
         url = _with_recovery(
             lambda deadline: _poll(
@@ -699,6 +759,15 @@ def _process_batch(
 
         raise
 
+    logger.info(
+        "paddleocr:timing stage=poll "
+        "job=%s seconds=%.2f",
+        job_id,
+        time.monotonic() - poll_started,
+    )
+
+    result_started = time.monotonic()
+
     # Never forward the provider's Bearer token
     # to the result download URL.
     response = _with_recovery(
@@ -713,6 +782,13 @@ def _process_batch(
         stage="result",
         seconds=result_timeout,
         recovery=recovery,
+    )
+
+    logger.info(
+        "paddleocr:timing stage=result "
+        "job=%s seconds=%.2f",
+        job_id,
+        time.monotonic() - result_started,
     )
 
     lines = [
@@ -978,17 +1054,45 @@ def recognize_pdf(
                 journal_path,
             )
 
-        for index, batch in enumerate(
-            batches,
-            1,
-        ):
+        workers = worker_count(
+            journal,
+            len(batches),
+        )
+
+        if workers > 1:
+
+            # Do not start new parallel work for
+            # an already ambiguous journal scope.
+
+            with journal._transaction() as conn:
+
+                blocked = conn.execute(
+                    "SELECT 1 FROM ocr_jobs "
+                    "WHERE scope = ? "
+                    "AND state = 'submitting' LIMIT 1",
+                    (journal.scope,),
+                ).fetchone()
+
+            if blocked:
+
+                raise JournalStateError(
+                    "Previous OCR submission is "
+                    "unconfirmed; repair the journal "
+                    "before parallel processing."
+                )
+
+        def process(index, batch):
+
+            nonlocal supplemental_attempted
 
             logger.info(
                 "paddleocr:batch status=started "
-                "index=%d total=%d first_page=%d",
+                "index=%d total=%d "
+                "first_page=%d bytes=%d",
                 index,
                 len(batches),
                 batch.start_page + 1,
+                batch.path.stat().st_size,
             )
 
             def run(selected_model):
@@ -1129,22 +1233,30 @@ def recognize_pdf(
                         batch.start_page + offset + 1
                     )
 
-            all_pages.extend(pages)
-
-            data_info.update(info)
-
-            jobs.append({
-                "first_page": batch.start_page + 1,
-                "page_count": batch.page_count,
-                "jobs": history,
-            })
-
             logger.info(
                 "paddleocr:batch status=completed "
                 "index=%d total=%d",
                 index,
                 len(batches),
             )
+
+            return pages, info, {
+                "first_page": batch.start_page + 1,
+                "page_count": batch.page_count,
+                "jobs": history,
+            }
+
+        for pages, info, job in run_batches(
+            batches,
+            process,
+            workers,
+        ):
+
+            all_pages.extend(pages)
+
+            data_info.update(info)
+
+            jobs.append(job)
 
     raw = {
         "job_id": jobs[0]["jobs"][0]["job_id"],
