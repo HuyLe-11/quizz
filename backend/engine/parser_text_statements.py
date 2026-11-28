@@ -1,31 +1,38 @@
 """Read-only extraction of observed, line-anchored true/false statements."""
+
 from __future__ import annotations
 
 import re
 import unicodedata
 from collections import Counter
 
+
 QUESTION = re.compile(
     r"^[ \t]*(?:Câu|Cau|Question|Q)\s*(\d{1,4})"
-    r"(?:\s*(\[\d+\]))?\s*[.:)][ \t]*(.*)$", re.I
+    r"(?:\s*(\[\d+\]))?\s*[.:)][ \t]*(.*)$",
+    re.I,
 )
 
 SECTION = re.compile(
     r"^(?:PHAN|PART|SECTION)\s+(?:[IVXLCDM]+|\d+)\b"
 )
 
-LABEL = re.compile(r"^[ \t]*([a-h])\)[ \t]*(\S.*)$")
+LABEL = re.compile(
+    r"^[ \t]*([a-h])\)[ \t]*(\S.*)$"
+)
 
 LABEL_LIST = re.compile(
     r"(?<!\w)a\)(?:\s*,\s*[b-h]\)){1,7}"
 )
 
 TABLE = re.compile(
-    r"</?table\b|^\s*\|", re.I | re.M
+    r"</?table\b|^\s*\|",
+    re.I | re.M,
 )
 
 FENCE = re.compile(
-    r"^\s*(?:`{3,}|~{3,})", re.M
+    r"^\s*(?:`{3,}|~{3,})",
+    re.M,
 )
 
 
@@ -91,7 +98,6 @@ def _boundary(text: str) -> bool:
 def _opaque_positions(
     lines: list[tuple],
 ) -> set[int]:
-
     blocked = set()
 
     fence = None
@@ -99,7 +105,6 @@ def _opaque_positions(
     table_depth = 0
 
     for i, (_, _, text) in enumerate(lines):
-
         line = text.strip()
 
         m = re.match(
@@ -108,7 +113,6 @@ def _opaque_positions(
         )
 
         if fence is not None:
-
             blocked.add(i)
 
             if (
@@ -120,7 +124,6 @@ def _opaque_positions(
                 fence = None
 
         elif math is not None:
-
             blocked.add(i)
 
             if (
@@ -143,7 +146,6 @@ def _opaque_positions(
                 re.I,
             )
         ):
-
             blocked.add(i)
 
             table_depth = max(
@@ -166,16 +168,13 @@ def _opaque_positions(
             )
 
         elif m:
-
             blocked.add(i)
-
             fence = m[0]
 
         elif (
             line.count("$$") % 2
             or line.count(r"\[") > line.count(r"\]")
         ):
-
             blocked.add(i)
 
             math = (
@@ -192,7 +191,6 @@ def _region(
     lines: list[tuple],
     blocked: set[int],
 ) -> list[tuple] | None:
-
     page = question.get("page_number")
 
     number = question.get(
@@ -200,9 +198,7 @@ def _region(
         question.get("question_id"),
     )
 
-    blocks = (
-        question.get("question_content") or []
-    )
+    blocks = question.get("question_content") or []
 
     stem = (
         blocks[0].get("value", "").splitlines()
@@ -219,14 +215,12 @@ def _region(
     candidates = []
 
     for i, (p, _, text) in enumerate(lines):
-
         if p != page or i in blocked:
             continue
 
         m = QUESTION.match(text)
 
         if m and int(m[1]) == number:
-
             source = _space(m[3])
 
             with_id = (
@@ -251,14 +245,9 @@ def _region(
     end = next(
         (
             i
-            for i in range(
-                start + 1,
-                len(lines),
-            )
-            if (
-                i not in blocked
-                and _boundary(lines[i][2])
-            )
+            for i in range(start + 1, len(lines))
+            if i not in blocked
+            and _boundary(lines[i][2])
         ),
         len(lines),
     )
@@ -269,7 +258,6 @@ def _region(
 def _trim(
     lines: list[tuple],
 ) -> list[tuple]:
-
     start, end = 0, len(lines)
 
     while start < end and not lines[start][2].strip():
@@ -284,7 +272,6 @@ def _trim(
 def _span(
     lines: list[tuple],
 ) -> dict | None:
-
     lines = _trim(lines)
 
     if not lines:
@@ -295,14 +282,13 @@ def _span(
             "page": lines[0][0],
             "line": lines[0][1],
         },
-
         "end": {
             "page": lines[-1][0],
             "line": lines[-1][1],
         },
-
         "source_text": "\n".join(
-            line[2] for line in lines
+            line[2]
+            for line in lines
         ),
     }
 
@@ -310,12 +296,7 @@ def _span(
 def _protected(
     lines: list[tuple],
 ) -> bool:
-
-    # Only simple text and self-contained HTML lines.
-    # Multiline markup, code and math are deferred.
-
     for _, _, line in lines:
-
         if (
             line.count("$$") % 2
             or line.count("$") % 2
@@ -338,7 +319,6 @@ def _protected(
                 line,
             )
         ):
-
             if not re.fullmatch(
                 r"\s*<div\b[^>]*>.*</div>\s*",
                 line,
@@ -354,30 +334,17 @@ def _analyse(
     lines: list[tuple],
     blocked: set[int],
 ) -> dict:
-
     expected = _expected(question)
 
     row = {
-        "composite_id": question.get(
-            "composite_id"
-        ),
-
-        "question_index": question.get(
-            "question_index"
-        ),
-
+        "composite_id": question.get("composite_id"),
+        "question_index": question.get("question_index"),
         "expected_labels": expected,
-
         "observed_labels": [],
-
         "missing_labels": [],
-
         "prefix": None,
-
         "prefix_status": "not_evaluated",
-
         "candidates": [],
-
         "status": "source_unresolved",
     }
 
@@ -391,21 +358,79 @@ def _analyse(
         return row
 
     text = "\n".join(
-        line[2] for line in region
+        line[2]
+        for line in region
     )
 
-    if TABLE.search(text):
+    first = next(
+        (
+            i
+            for i, (_, _, line) in enumerate(region)
+            if LABEL.match(line)
+        ),
+        len(region),
+    )
 
+    prefix = "\n".join(
+        line[2]
+        for line in region[:first]
+    )
+
+    tail = "\n".join(
+        line[2]
+        for line in region[first:]
+    )
+
+    # A complete data table in the stem is not a statement table.
+
+    prefix_table = bool(
+        TABLE.search(prefix)
+    )
+
+    simple_table = re.sub(
+        r"<table\b[^>]*>[\s\S]*?</table\s*>",
+        "",
+        prefix,
+        flags=re.I,
+    )
+
+    prefix_safe = (
+        prefix_table
+        and not TABLE.search(simple_table)
+        and not re.search(
+            r"(?<!\w)[a-h]\)\s*\S",
+            prefix,
+        )
+        and [
+            m[1]
+            for _, _, line in region[first:]
+            if (m := LABEL.match(line))
+        ] == expected
+        and bool(expected)
+    )
+
+    if TABLE.search(text) and (
+        TABLE.search(tail)
+        or not prefix_safe
+    ):
         row["status"] = "deferred_table"
-
         return row
 
-    if FENCE.search(text) or _protected(region):
+    protected_region = region
 
-        row["status"] = (
-            "deferred_protected_content"
-        )
+    if prefix_safe:
+        protected_region = [
+            (p, n, line)
+            for p, n, line in region
+            if not re.fullmatch(
+                r"\s*<table\b[^>]*>.*</table\s*>\s*",
+                line,
+                re.I,
+            )
+        ]
 
+    if FENCE.search(text) or _protected(protected_region):
+        row["status"] = "deferred_protected_content"
         return row
 
     markers = [
@@ -415,7 +440,8 @@ def _analyse(
     ]
 
     observed = [
-        m[1] for _, m in markers
+        m[1]
+        for _, m in markers
     ]
 
     row["observed_labels"] = observed
@@ -427,9 +453,7 @@ def _analyse(
     ]
 
     if not markers:
-
         row["status"] = "no_observed_labels"
-
         return row
 
     if (
@@ -439,11 +463,7 @@ def _analyse(
             and not set(observed) <= set(expected)
         )
     ):
-
-        row["status"] = (
-            "ambiguous_label_sequence"
-        )
-
+        row["status"] = "ambiguous_label_sequence"
         return row
 
     row["prefix"] = _span(
@@ -462,7 +482,6 @@ def _analyse(
     )
 
     for k, (start, marker) in enumerate(markers):
-
         following = (
             markers[k + 1]
             if k + 1 < len(markers)
@@ -486,22 +505,16 @@ def _analyse(
             *body[1:],
         ])
 
-        # Do not promote multiple paragraphs,
-        # embedded markup or inline labels.
-
         simple = (
             all(line.strip() for line in body)
-
             and not re.search(
                 r"</?[a-zA-Z]",
                 content,
             )
-
             and not re.search(
                 r"(?<!\w)[a-h]\)\s+",
                 content,
             )
-
             and not any(
                 re.match(
                     r"^\s*\d{1,4}[.)]\s",
@@ -517,30 +530,23 @@ def _analyse(
             == ord(marker[1]) + 1
             and simple
         ):
-
             status = "bounded_by_next_label"
 
         elif not following and complete and simple:
-
             status = "bounded_by_question_end"
 
         else:
-
             status = "unverified_boundary"
 
         row["candidates"].append({
             "label": marker[1],
-
             "boundary_status": status,
-
             "source": span,
-
             "content": (
                 content
                 if status.startswith("bounded_")
                 else None
             ),
-
             "correct_answer": None,
         })
 
@@ -561,22 +567,18 @@ def build_text_statement_report(
     pages: list[str],
     type_report: dict,
 ) -> dict:
-
     """Use semantic decisions without modifying legacy questions."""
 
     decisions = type_report["decisions"]
 
     if len(decisions) != len(questions):
-
         raise ValueError(
             "Type report count mismatch"
         )
 
     lines = [
         (p, n, line)
-
         for p, page in enumerate(pages, 1)
-
         for n, line in enumerate(
             page.splitlines(),
             1,
@@ -586,11 +588,9 @@ def build_text_statement_report(
     blocked = _opaque_positions(lines)
 
     rows = []
-
     seen = set()
 
     for q, d in zip(questions, decisions):
-
         identity = q.get("composite_id")
 
         if (
@@ -598,7 +598,6 @@ def build_text_statement_report(
             or identity in seen
             or identity != d.get("composite_id")
         ):
-
             raise ValueError(
                 "Type report identity mismatch"
             )
@@ -606,7 +605,6 @@ def build_text_statement_report(
         seen.add(identity)
 
         if d.get("question_type") == "true_false":
-
             rows.append(
                 _analyse(
                     q,
@@ -623,32 +621,25 @@ def build_text_statement_report(
 
     return {
         "schema_version": 1,
-
         "source": "normalized_page_texts",
-
         "total_true_false_questions": len(rows),
-
         "statuses": dict(
             Counter(
                 row["status"]
                 for row in rows
             )
         ),
-
         "observed_labels": sum(
             len(row["observed_labels"])
             for row in rows
         ),
-
         "bounded_statements": sum(
             c["content"] is not None
             for c in candidates
         ),
-
         "unverified_candidates": sum(
             c["content"] is None
             for c in candidates
         ),
-
         "decisions": rows,
     }
