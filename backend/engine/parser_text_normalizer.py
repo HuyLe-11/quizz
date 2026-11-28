@@ -1,14 +1,10 @@
-"""Conservative cleanup of PDF-backed OCR text before parsing.
-
-Correct pronunciation choices only when all four are verifiable
-against PDF text and vector underlines. Remove unwanted physical
-line wraps in error-correction stems. No OCR or database calls.
-"""
+"""Conservative cleanup of PDF-backed OCR text before parsing."""
 from __future__ import annotations
 
 import logging
 import re
 import unicodedata
+from collections import Counter
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -18,6 +14,7 @@ except ImportError:
     import fitz as pymupdf
 
 from .pdf_fidelity import LOW_LINE, _page_rows
+
 
 logger = logging.getLogger("quizpdf.parser_normalizer")
 
@@ -74,6 +71,7 @@ def _options(text: str) -> dict[str, str]:
 
 def _bare(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
+
     text = text.replace(LOW_LINE, "")
 
     text = re.sub(
@@ -84,7 +82,8 @@ def _bare(text: str) -> str:
     )
 
     return "".join(
-        char for char in text.casefold()
+        char
+        for char in text.casefold()
         if char.isalnum()
     )
 
@@ -113,11 +112,14 @@ def _similar(original: str, source: str) -> bool:
 
 def _source_pronunciation_options(
     page: Any,
+    rows=None,
 ) -> dict[int, str]:
-    """Find one PDF row with four independently underlined options."""
+    """Find a PDF row with four independently underlined options."""
+
     result: dict[int, str] = {}
 
-    rows, _ = _page_rows(page)
+    if rows is None:
+        rows, _ = _page_rows(page)
 
     for row in rows:
         found = HEADING_RE.match(row["text"])
@@ -126,11 +128,11 @@ def _source_pronunciation_options(
             continue
 
         number = int(found.group(1))
+
         raw = row["text"][found.end():]
         rich = row["rich"]
 
-        # Only replace simple pronunciation questions consisting
-        # of four choices. Never overwrite a substantial stem.
+        # Never overwrite a substantial question stem.
         if not OPTION_RE.match(raw):
             continue
 
@@ -197,9 +199,7 @@ def _find_blocks(
         ]
 
         instruction = (
-            "\n".join(
-                lines[previous_sections[-1]:start]
-            )
+            "\n".join(lines[previous_sections[-1]:start])
             if previous_sections
             else ""
         )
@@ -211,20 +211,286 @@ def _find_blocks(
     return blocks
 
 
+def _margin_key(text: str) -> str:
+    return "".join(
+        text.replace(LOW_LINE, "").split()
+    )
+
+
+def _margin_signature(text: str) -> str:
+    key = _margin_key(text)
+
+    if re.match(r"(?:Trang|Page)\d", key, re.I):
+        return re.sub(r"\d+", "#", key)
+
+    return key
+
+
+def _strip_page_furniture(
+    document,
+    pages,
+    source_rows,
+):
+    """Remove source-matched recurring margin text or serial page numbers."""
+
+    margins = []
+
+    offsets = Counter()
+    repeated = Counter()
+
+    for index, page in enumerate(document):
+        if index >= len(pages):
+            break
+
+        rows = source_rows[index]
+
+        height = page.rect.height
+
+        top = [
+            row["text"]
+            for row in rows
+            if row["y"] < height * 0.05
+        ]
+
+        bottom = [
+            row["text"]
+            for row in rows
+            if row["y"] > height * 0.94
+        ]
+
+        margins.append((top, bottom))
+
+        keys = set()
+
+        for side, values in enumerate((top, bottom)):
+            for value in values:
+                key = _margin_key(value)
+
+                if side == 1 and re.fullmatch(r"\d{1,4}", key):
+                    offsets[int(key) - index] += 1
+
+                elif key:
+                    keys.add(
+                        (side, _margin_signature(value))
+                    )
+
+        repeated.update(keys)
+
+    result = list(pages)
+
+    for index, (top, bottom) in enumerate(margins[:len(pages)]):
+        lines = result[index].splitlines()
+
+        if any(
+            re.match(r"^\s*(?:`{3,}|~{3,})", line)
+            for line in lines
+        ):
+            continue
+
+        remove = set()
+
+        for side, values in enumerate((top, bottom)):
+            approved = []
+
+            for value in values:
+                key = _margin_key(value)
+
+                numeric = bool(
+                    re.fullmatch(r"\d{1,4}", key)
+                )
+
+                if side == 1 and numeric:
+                    safe = offsets[int(key) - index] >= 2
+
+                else:
+                    safe = repeated[
+                        side, _margin_signature(value)
+                    ] >= 2
+
+                    # Never treat a question or a choice as page furniture.
+                    safe = safe and not re.match(
+                        r"^(?:Câu|Cau|Question|Phần|Part|"
+                        r"Section|[A-Ha-h][.)])",
+                        value.strip(),
+                        re.I,
+                    )
+
+                approved.append(key if safe else None)
+
+            keys = set()
+
+            for i in range(len(approved)):
+                key = ""
+
+                for value in approved[i:]:
+                    if value is None:
+                        break
+
+                    key += value
+
+                    if key:
+                        keys.add(key)
+
+            positions = [
+                i
+                for i, line in enumerate(lines)
+                if line.strip()
+            ]
+
+            if side:
+                positions.reverse()
+
+            # Stop on the first non-matching content line.
+            used = set()
+
+            for i in positions:
+                key = _margin_key(lines[i])
+
+                if key not in keys or key in used:
+                    break
+
+                used.add(key)
+                remove.add(i)
+
+        if remove:
+            result[index] = "\n".join(
+                line
+                for i, line in enumerate(lines)
+                if i not in remove
+            )
+
+    return result
+
+
+_STATEMENT_LABEL = re.compile(
+    r"^\s*([a-h])\)\s*\S"
+)
+
+_STATEMENT_BOUNDARY = re.compile(
+    r"^\s*(?:Phần|Part|Section)\s+"
+    r"(?:[IVXLCDM]+|\d+)\b",
+    re.I,
+)
+
+
+def _normalize_statement_indent(pages):
+    """Match parser line trimming for verified plain statement sequences."""
+
+    from .quiz_parser import (
+        QUESTION_START,
+        _is_answer_key_heading,
+    )
+
+    result = [
+        page.splitlines()
+        for page in pages
+    ]
+
+    region = []
+    active = False
+    fence = None
+
+    def finish():
+        if not region:
+            return
+
+        values = [
+            result[p][i]
+            for p, i in region
+        ]
+
+        if any(
+            re.search(r"```|~~~|`|\$|[<>|\\\t]", value)
+            for value in values
+        ):
+            return
+
+        markers = [
+            (i, m[1])
+            for i, value in enumerate(values)
+            if (m := _STATEMENT_LABEL.match(value))
+        ]
+
+        labels = [
+            label
+            for _, label in markers
+        ]
+
+        if (
+            len(labels) < 2
+            or labels != list("abcdefgh"[:len(labels)])
+        ):
+            return
+
+        # A full a-d sequence is required.
+        # Partial sequences remain reviewable.
+        if len(labels) != 4:
+            return
+
+        for p, i in region[markers[0][0]:]:
+            result[p][i] = result[p][i].strip()
+
+    for p, lines in enumerate(result):
+        for i, value in enumerate(lines):
+            marker = re.match(
+                r"^\s*(`{3,}|~{3,})(.*)$",
+                value,
+            )
+
+            if fence is not None:
+                if (
+                    marker
+                    and marker[1][0] == fence[0]
+                    and len(marker[1]) >= len(fence)
+                    and not marker[2].strip()
+                ):
+                    fence = None
+
+                if active:
+                    region.append((p, i))
+
+                continue
+
+            if marker:
+                fence = marker[1]
+
+                if active:
+                    region.append((p, i))
+
+                continue
+
+            if (
+                QUESTION_START.match(value)
+                or _STATEMENT_BOUNDARY.match(value)
+                or _is_answer_key_heading(value)
+            ):
+                finish()
+
+                region = []
+
+                active = bool(
+                    QUESTION_START.match(value)
+                )
+
+            elif active:
+                region.append((p, i))
+
+    finish()
+
+    return [
+        "\n".join(lines)
+        for lines in result
+    ]
+
+
 def normalize_pdf_backed_ocr(
     pdf_contents: bytes,
     page_texts: list[str],
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """Normalize verified text before the main question parser.
+    """Normalize verified text before the main question parser."""
 
-    Corrections are conservative:
-    - every source pronunciation option must have an underline;
-    - all four OCR choices must approximately match the source;
-    - unrelated question text is never replaced;
-    - error-correction stems may lose forced PDF line breaks,
-      but their answer-option boundaries are preserved.
-    """
     result = list(page_texts)
+
     repairs: list[dict[str, Any]] = []
 
     if not pdf_contents.startswith(b"%PDF-"):
@@ -235,11 +501,27 @@ def normalize_pdf_backed_ocr(
             stream=pdf_contents,
             filetype="pdf",
         )
+
     except (RuntimeError, ValueError, TypeError):
         return result, repairs
 
     with document:
-        for page_index, original_text in enumerate(page_texts):
+        source_rows = [
+            _page_rows(document[i])[0]
+            for i in range(
+                min(len(document), len(page_texts))
+            )
+        ]
+
+        result = _normalize_statement_indent(
+            _strip_page_furniture(
+                document,
+                page_texts,
+                source_rows,
+            )
+        )
+
+        for page_index, original_text in enumerate(result):
             if (
                 page_index >= len(document)
                 or not original_text.strip()
@@ -247,15 +529,15 @@ def normalize_pdf_backed_ocr(
                 continue
 
             source_options = _source_pronunciation_options(
-                document[page_index]
+                document[page_index],
+                source_rows[page_index],
             )
 
             lines = original_text.splitlines()
+
             patches = []
 
-            for start, end, number, instruction in _find_blocks(
-                lines
-            ):
+            for start, end, number, instruction in _find_blocks(lines):
                 block = "\n".join(lines[start:end])
 
                 if (
@@ -263,6 +545,7 @@ def normalize_pdf_backed_ocr(
                     and number in source_options
                 ):
                     pdf_line = source_options[number]
+
                     pdf_choices = _options(pdf_line)
                     ocr_choices = _options(block)
 
@@ -285,6 +568,7 @@ def normalize_pdf_backed_ocr(
                                 "pronunciation_choices",
                             )
                         )
+
                         continue
 
                 if CORRECTION_RE.search(instruction):

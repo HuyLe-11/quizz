@@ -7,14 +7,12 @@ from typing import Callable
 
 from .quiz_parser import (
     QUESTION_START,
+    SECTION_START,
     _is_answer_key_heading,
     _block,
 )
 
-from .parser_context_heading import (
-    expand_context_heading,
-)
-
+from .parser_context_heading import expand_context_heading
 from .parser_shared_context import question_range
 from .parser_question_type import RULES, _fold
 
@@ -45,8 +43,41 @@ _FENCE = re.compile(
     r"^\s*(`{3,}|~{3,})(.*)$"
 )
 
-# Only consume explicit response instructions.
-# Operate on accent-folded text, not stored content.
+
+def _end_heading(line: str) -> bool:
+    candidate = re.sub(
+        r"^\s*#{1,6}\s+",
+        "",
+        line,
+    )
+
+    candidate = candidate.strip().strip("*_ ").strip()
+
+    return bool(_END.fullmatch(candidate))
+
+
+def _structural_line(
+    line: str,
+    is_section: Callable[[str], bool],
+) -> str:
+    match = _WRAPPER.fullmatch(line)
+
+    if match:
+        inner = match.group(2).strip()
+
+        if not re.search(r"<[^>]*>", inner) and (
+            QUESTION_START.match(inner)
+            or is_section(inner)
+            or _is_answer_key_heading(inner)
+            or _end_heading(inner)
+        ):
+            line = inner
+
+    return "HẾT" if _end_heading(line) else line
+
+
+# Only consume an explicit response instruction, never arbitrary prose.
+# These patterns operate on accent-folded text, not stored content.
 _SECTION_TAIL = re.compile(
     r"(?:"
     r"(?:trong moi y [a-h]\)(?:\s*,\s*[a-h]\)){1,7}"
@@ -62,52 +93,6 @@ _SECTION_TAIL = re.compile(
 )
 
 
-def _end_heading(line: str) -> bool:
-    candidate = re.sub(
-        r"^\s*#{1,6}\s+",
-        "",
-        line,
-    )
-
-    candidate = (
-        candidate.strip()
-        .strip("*_ ")
-        .strip()
-    )
-
-    return bool(
-        _END.fullmatch(candidate)
-    )
-
-
-def _structural_line(
-    line: str,
-    is_section: Callable[[str], bool],
-) -> str:
-
-    match = _WRAPPER.fullmatch(line)
-
-    if match:
-        inner = match.group(2).strip()
-
-        if not re.search(
-            r"<[^>]*>",
-            inner,
-        ) and (
-            QUESTION_START.match(inner)
-            or is_section(inner)
-            or _is_answer_key_heading(inner)
-            or _end_heading(inner)
-        ):
-            line = inner
-
-    return (
-        "HẾT"
-        if _end_heading(line)
-        else line
-    )
-
-
 def _section_tail_end(
     lines,
     start,
@@ -115,10 +100,7 @@ def _section_tail_end(
     is_section,
 ):
     """Return the last line of a verified, same-page instruction."""
-
-    original = _fold(
-        heading.strip("#*_ ")
-    )
+    original = _fold(heading.strip("#*_ "))
 
     existing = {
         kind
@@ -128,10 +110,7 @@ def _section_tail_end(
 
     parts = []
 
-    for i in range(
-        start + 1,
-        min(len(lines), start + 4),
-    ):
+    for i in range(start + 1, min(len(lines), start + 4)):
         line = lines[i].strip()
 
         if (
@@ -147,9 +126,7 @@ def _section_tail_end(
 
         parts.append(line)
 
-        tail = _fold(
-            " ".join(parts)
-        )
+        tail = _fold(" ".join(parts))
 
         if len(tail) > 240:
             break
@@ -168,14 +145,8 @@ def _section_tail_end(
         if recognized - existing:
             return i
 
-        # Complete a response-format sentence even if
-        # its type is already explicit, or PDF word
-        # spacing is imperfect.
         if (
-            re.search(
-                r"(?:\bmot|\bone|\ba single)$",
-                original,
-            )
+            re.search(r"(?:\bmot|\bone|\ba single)$", original)
             and re.fullmatch(
                 r"(?:phuong an|dap an|lua chon|"
                 r"answer|option|response)[.!]?",
@@ -194,11 +165,114 @@ def _section_tail_end(
     return start
 
 
+_LOWER_ITEM = re.compile(r"^([a-h])\.[ \t]+")
+_UPPER_ITEM = re.compile(r"^([A-H])\.[ \t]+")
+
+
+def _protect_question_items(
+    lines,
+    start,
+    tokens,
+    prefix,
+    is_section,
+):
+    """Disambiguate a lowercase list followed by uppercase choices."""
+
+    header = QUESTION_START.match(lines[start])
+
+    if not header:
+        return
+
+    end = start + 1
+
+    while end < len(lines):
+        line = lines[end]
+
+        if (
+            QUESTION_START.match(line)
+            or is_section(line)
+            or SECTION_START.match(line)
+            or _is_answer_key_heading(line)
+            or _end_heading(line)
+        ):
+            break
+
+        if (
+            _FENCE.match(line)
+            or _TABLE_START.match(line)
+            or re.search(r"</?table\b|^\s*\|", line, re.I)
+        ):
+            return
+
+        end += 1
+
+    tail = header.group(2).strip()
+
+    upper = [
+        (i, m[1])
+        for i in range(start + 1, end)
+        if (m := _UPPER_ITEM.match(lines[i].strip()))
+    ]
+
+    # A choice on the heading line with the rest independently anchored.
+    if (
+        _UPPER_ITEM.match(tail)
+        and tail.startswith("A.")
+        and [v for _, v in upper] == list("BCD")
+    ):
+        lines[start:start + 1] = [
+            lines[start][:header.start(2)].rstrip(),
+            tail,
+        ]
+
+        return
+
+    if [v for _, v in upper] != list("ABCD"):
+        return
+
+    first = upper[0][0]
+
+    items = []
+
+    if m := _LOWER_ITEM.match(tail):
+        items.append(
+            (start, header.start(2) + m.start(), m[1])
+        )
+
+    for i in range(start + 1, first):
+        if m := _LOWER_ITEM.match(lines[i].lstrip()):
+            items.append(
+                (
+                    i,
+                    len(lines[i]) - len(lines[i].lstrip()),
+                    m[1],
+                )
+            )
+
+    labels = [v for _, _, v in items]
+
+    if (
+        len(labels) < 2
+        or labels != list("abcdefgh"[:len(labels)])
+    ):
+        return
+
+    for i, offset, label in items:
+        token = f"{prefix}{len(tokens)}Z"
+
+        tokens[token] = label + "."
+
+        lines[i] = (
+            lines[i][:offset]
+            + token
+            + lines[i][offset + 2:]
+        )
+
+
 def _table_end(
     lines: list[str],
     start: int,
 ) -> int | None:
-
     depth = 0
 
     for index in range(start, len(lines)):
@@ -237,9 +311,7 @@ class MarkupPlan:
             return text
 
         pattern = re.compile(
-            "|".join(
-                map(re.escape, self.tables)
-            )
+            "|".join(map(re.escape, self.tables))
         )
 
         return pattern.sub(
@@ -251,7 +323,6 @@ class MarkupPlan:
         self,
         questions: list[dict],
     ) -> list[dict]:
-
         def visit(value):
             if isinstance(value, str):
                 return self.restore(value)
@@ -270,15 +341,10 @@ class MarkupPlan:
 
                 if (
                     value.get("type") in {"text", "latex"}
-                    and isinstance(
-                        value.get("value"),
-                        str,
-                    )
+                    and isinstance(value.get("value"), str)
                 ):
                     if result["value"] != value["value"]:
-                        blocks = _block(
-                            result["value"]
-                        )
+                        blocks = _block(result["value"])
 
                         if blocks:
                             result["type"] = blocks[0]["type"]
@@ -296,25 +362,17 @@ def prepare_markup(
     *,
     stop_at_end: bool = False,
 ) -> MarkupPlan:
-    """Protect markup and normalize explicit context headings.
-
-    Keep code fences opaque and preserve physical page indices.
-    """
+    """Protect markup and normalize explicit context headings."""
 
     prefix = "QUIZPDFTABLETOKEN"
 
-    while any(
-        prefix in page
-        for page in pages
-    ):
+    while any(prefix in page for page in pages):
         prefix += "X"
 
     output: list[str] = []
-
     tables: dict[str, str] = {}
 
     fence: tuple[str, int] | None = None
-
     ended = False
 
     for page in pages:
@@ -323,7 +381,6 @@ def prepare_markup(
             continue
 
         lines = page.splitlines()
-
         result: list[str] = []
 
         index = 0
@@ -350,15 +407,10 @@ def prepare_markup(
 
             else:
                 if _TABLE_START.match(line):
-                    end = _table_end(
-                        lines,
-                        index,
-                    )
+                    end = _table_end(lines, index)
 
                     if end is not None:
-                        token = (
-                            f"{prefix}{len(tables)}Z"
-                        )
+                        token = f"{prefix}{len(tables)}Z"
 
                         tables[token] = "\n".join(
                             lines[index:end + 1]
@@ -367,16 +419,21 @@ def prepare_markup(
                         result.append(token)
 
                         index = end + 1
-
                         continue
 
-                line = _structural_line(
-                    line,
+                _protect_question_items(
+                    lines,
+                    index,
+                    tables,
+                    prefix,
                     is_section,
                 )
 
-                # Restore explicitly wrapped section
-                # instructions before structural parsing.
+                line = _structural_line(
+                    lines[index],
+                    is_section,
+                )
+
                 if is_section(line):
                     end = _section_tail_end(
                         lines,
@@ -390,9 +447,8 @@ def prepare_markup(
                             [
                                 line.strip(),
                                 *[
-                                    value.strip()
-                                    for value in
-                                    lines[index + 1:end + 1]
+                                    v.strip()
+                                    for v in lines[index + 1:end + 1]
                                 ],
                             ]
                         )
@@ -409,23 +465,15 @@ def prepare_markup(
                 line = expanded[0]
 
                 if len(expanded) > 1:
-                    lines[index + 1:index + 1] = (
-                        expanded[1:]
-                    )
+                    lines[index + 1:index + 1] = expanded[1:]
 
                 if stop_at_end and line == "HẾT":
                     ended = True
                     break
 
             result.append(line)
-
             index += 1
 
-        output.append(
-            "\n".join(result)
-        )
+        output.append("\n".join(result))
 
-    return MarkupPlan(
-        output,
-        tables,
-    )
+    return MarkupPlan(output, tables)
