@@ -1,4 +1,4 @@
-/** Reflow physical PDF lines while retaining explicit structure. */
+/** Display-only cleanup of PDF line wrapping and explicit section headings. */
 
 const STRUCTURED_CONTENT =
     /```|~~~|`|\$|\\[([]|<\/?(?:table|pre|code|div|img)\b|!\[/i;
@@ -6,22 +6,87 @@ const STRUCTURED_CONTENT =
 const STRUCTURAL_START =
     /^(?:#{1,6}\s|[-–—*+•▪◦]\s+|(?:\d{1,4}|[A-Ha-h]|[IVXLCDM]+)[.):]\s+|\((?:\d{1,4}|[A-Ha-h]|[IVXLCDM]+)\)\s+(?![_\s])|(?:Question|Câu|Part|Phần|Section)\s+(?:\d+|[IVXLCDM]+)\b)/iu;
 
-// Case-sensitive: lowercase prose such as
-// "contradictory:" is not a speaker.
 const SPEAKER_START =
     /^[\p{Lu}][\p{L}\p{M}.'’]*(?:[ \t]+[\p{Lu}][\p{L}\p{M}.'’]*){0,3}[ \t]*:/u;
 
 const SOURCE_LINE =
     /^\s*\((?:Adapted\s+from|Source\s*:|Nguồn\s*:|Trích\s+từ)[^\n]*\)\s*$/iu;
 
-export function reflowPdfText(content: string): string {
-    if (STRUCTURED_CONTENT.test(content)) {
+const VI_SECTION =
+    /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*|__)?[ \t]*Phần\s+(?:[IVXLCDM]+|\d+)\s*[.:-]/iu;
+
+const VI_RESPONSE_END =
+    /(?:chọn\s+(?:một|1)\s+(?:phương\s+án|đáp\s+án|lựa\s+chọn)(?:\s+đúng)?(?:\s+duy\s+nhất)?|chọn\s+đúng\s+hoặc\s+sai|(?:tương\s+ứng\s+)?theo\s+hướng\s+dẫn\s+của\s+phiếu\s+trả\s+lời|trả\s+lời\s+ngắn)(?=$|[\s.:!?]|\*\*|__)/iu;
+
+function normalizeSection(content: string): string {
+    const text = content.trimStart();
+
+    if (!VI_SECTION.test(text)) {
         return content;
     }
 
-    const lines = content
-        .replace(/\r\n?/g, "\n")
-        .split("\n");
+    const clean = text.replace(
+        /^[ \t]*#{1,6}[ \t]+/,
+        "",
+    );
+
+    const match = VI_RESPONSE_END.exec(
+        clean.slice(0, 500),
+    );
+
+    if (!match) {
+        return clean;
+    }
+
+    let end = match.index + match[0].length;
+
+    const before = clean.slice(0, end);
+
+    // Do not scan through a new question
+    // or protected content.
+    if (
+        STRUCTURED_CONTENT.test(before)
+        || /\n[ \t]*(?:Câu|Question)\s*\d+\s*[.:)]/iu.test(before)
+    ) {
+        return clean;
+    }
+
+    const closing =
+        /^[ \t]*[.:!?]?(?:\*\*|__)?/.exec(
+            clean.slice(end),
+        );
+
+    end += closing?.[0].length ?? 0;
+
+    const instruction = clean
+        .slice(0, end)
+        .replace(/\s+/g, " ")
+        .trim();
+
+    const body = clean
+        .slice(end)
+        .trimStart();
+
+    return body
+        ? `${instruction}\n\n${body}`
+        : instruction;
+}
+
+export function reflowPdfText(
+    content: string,
+): string {
+    const normalized = normalizeSection(
+        content.replace(/\r\n?/g, "\n"),
+    );
+
+    // Preserve formulas, tables, images and code.
+    // Section normalization remains independent
+    // of the question's content format.
+    if (STRUCTURED_CONTENT.test(normalized)) {
+        return normalized;
+    }
+
+    const lines = normalized.split("\n");
 
     let output = lines[0] ?? "";
 
@@ -36,13 +101,14 @@ export function reflowPdfText(content: string): string {
             continue;
         }
 
-        // Keep source attribution separate from
-        // both the passage and the question stem.
+        // Separate source attribution from prose.
         if (
             SOURCE_LINE.test(previous)
             || SOURCE_LINE.test(next)
         ) {
-            output = `${output.trimEnd()}\n\n${start}`;
+            output =
+                `${output.trimEnd()}\n\n${start}`;
+
             continue;
         }
 
