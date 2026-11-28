@@ -18,10 +18,14 @@ from backend.cloud_repository import (
     BUCKET,
     CloudRepository,
 )
+
 from backend.engine.pdf_tools import (
     RedMarkConfig,
-    crop_question_pdf,
     detect_red_mark_pdf,
+)
+
+from backend.engine.pdf_group_review import (
+    crop_question_pdf,
 )
 
 from backend.engine.registered_review_evidence import (
@@ -30,25 +34,37 @@ from backend.engine.registered_review_evidence import (
     merge_registered_evidence,
 )
 
+
 logger = logging.getLogger("quizpdf")
 
 
 class CloudReviewError(RuntimeError):
-    def __init__(self, status_code: int, message: str):
+
+    def __init__(
+        self,
+        status_code: int,
+        message: str,
+    ):
         self.status_code = status_code
         super().__init__(message)
 
 
 class CloudReviewService:
-    def __init__(self, repository: CloudRepository):
+
+    def __init__(
+        self,
+        repository: CloudRepository,
+    ):
         self.repository = repository
 
     def _owned_question(
         self,
         question_id: str,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
+
         try:
             question_id = str(UUID(question_id))
+
         except ValueError as exc:
             raise CloudReviewError(
                 404,
@@ -101,6 +117,7 @@ class CloudReviewService:
         self,
         exam: dict[str, Any],
     ) -> bytes:
+
         path = exam.get("source_path")
 
         if not isinstance(path, str) or not path:
@@ -109,8 +126,8 @@ class CloudReviewService:
                 "Đề thi không có PDF gốc.",
             )
 
-        # CloudRepository validates the owner-specific
-        # Storage prefix before downloading.
+        # CloudRepository validates the owner's Storage prefix.
+
         pdf = self.repository.download_object(path)
 
         if not pdf.startswith(b"%PDF-"):
@@ -125,6 +142,7 @@ class CloudReviewService:
         self,
         object_path: str,
     ) -> str:
+
         required_prefix = (
             f"{self.repository.user_id}/assets/"
         )
@@ -173,10 +191,7 @@ class CloudReviewService:
             )
 
         if url.startswith("/storage/v1/"):
-            return (
-                self.repository.base_url
-                + url
-            )
+            return self.repository.base_url + url
 
         expected_prefix = (
             self.repository.base_url
@@ -195,6 +210,7 @@ class CloudReviewService:
     def _ocr_pages(
         exam: dict[str, Any],
     ) -> list[dict[str, Any]]:
+
         extra = exam.get("extra") or {}
 
         if not isinstance(extra, dict):
@@ -214,6 +230,7 @@ class CloudReviewService:
         question_id: str,
         force: bool = False,
     ) -> dict[str, Any]:
+
         exam, question = self._owned_question(
             question_id
         )
@@ -243,12 +260,14 @@ class CloudReviewService:
         with tempfile.TemporaryDirectory(
             prefix="quizpdf-cloud-crop-"
         ) as directory:
+
             pdf_path = Path(directory) / "source.pdf"
             image_path = Path(directory) / "crop.png"
 
             pdf_path.write_bytes(pdf_contents)
 
             try:
+
                 asset = crop_question_pdf(
                     pdf_path,
                     question.get(
@@ -277,6 +296,7 @@ class CloudReviewService:
                     )
 
             except Exception as exc:
+
                 logger.exception(
                     "cloud=question_crop status=failed "
                     "question=%s",
@@ -288,8 +308,8 @@ class CloudReviewService:
                     "Không thể tạo ảnh câu hỏi.",
                 ) from exc
 
-        # Upsert is allowed only for objects within the
-        # user's private Storage directory by Storage RLS.
+        # Storage writes remain restricted by the owner's RLS policy.
+
         encoded = quote(
             object_path,
             safe="/",
@@ -314,9 +334,9 @@ class CloudReviewService:
             ),
             "crop_status": "success",
             "source": asset.get("source"),
-            "updated_at": (
-                datetime.now(timezone.utc).isoformat()
-            ),
+            "updated_at": datetime.now(
+                timezone.utc
+            ).isoformat(),
         }
 
         self.repository._request(
@@ -354,6 +374,7 @@ class CloudReviewService:
         question_id: str,
         force: bool = False,
     ) -> dict[str, Any]:
+
         exam, question = self._owned_question(
             question_id
         )
@@ -374,8 +395,17 @@ class CloudReviewService:
             )
 
         config = RedMarkConfig.from_environment()
-        evidence = registered_evidence(exam, question, labels)
-        fingerprint = review_fingerprint(config.fingerprint, evidence)
+
+        evidence = registered_evidence(
+            exam,
+            question,
+            labels,
+        )
+
+        fingerprint = review_fingerprint(
+            config.fingerprint,
+            evidence,
+        )
 
         cached = (
             question.get("red_mark_detection")
@@ -394,8 +424,17 @@ class CloudReviewService:
             }
 
         pdf_contents = self._download_pdf(exam)
-        if evidence is not None and hashlib.sha256(pdf_contents).hexdigest() != evidence["source_sha256"]:
-            raise CloudReviewError(409, "PDF gốc không khớp dữ liệu nhận diện.")
+
+        if (
+            evidence is not None
+            and hashlib.sha256(
+                pdf_contents
+            ).hexdigest() != evidence["source_sha256"]
+        ):
+            raise CloudReviewError(
+                409,
+                "PDF gốc không khớp dữ liệu nhận diện.",
+            )
 
         pages = self._ocr_pages(exam)
 
@@ -412,12 +451,15 @@ class CloudReviewService:
         )
 
         with tempfile.TemporaryDirectory(
-            prefix="quizpdf-cloud-red-",
+            prefix="quizpdf-cloud-red-"
         ) as directory:
+
             pdf_path = Path(directory) / "source.pdf"
+
             pdf_path.write_bytes(pdf_contents)
 
             try:
+
                 detection = detect_red_mark_pdf(
                     pdf_path,
                     question.get(
@@ -431,6 +473,7 @@ class CloudReviewService:
                 )
 
             except Exception as exc:
+
                 logger.exception(
                     "cloud=red_detection status=failed "
                     "question=%s",
@@ -442,52 +485,90 @@ class CloudReviewService:
                     "Không thể nhận diện dấu đỏ.",
                 ) from exc
 
-        detection = merge_registered_evidence(detection, evidence, fingerprint)
+        detection = merge_registered_evidence(
+            detection,
+            evidence,
+            fingerprint,
+        )
+
         record = {
             key: detection[key]
             for key in (
-                "detected_answer", "confidence", "status", "page_number",
-                "mark_coordinates", "config_fingerprint",
+                "detected_answer",
+                "confidence",
+                "status",
+                "page_number",
+                "mark_coordinates",
+                "config_fingerprint",
             )
         }
-        record["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+        record["updated_at"] = datetime.now(
+            timezone.utc
+        ).isoformat()
+
         path = "/rest/v1/red_mark_detections"
 
-        # Insert only if absent. Never send user_confirmed_answer in a
-        # detection write, including when another request creates the row.
+        # Never overwrite a user-confirmed answer.
+
         result = []
+
         if not cached:
+
             result = self.repository._request(
                 "POST",
                 path,
-                params={"on_conflict": "question_id"},
-                json_data={**record, "question_id": question_id},
-                extra_headers={"Prefer": "resolution=ignore-duplicates,return=representation"},
+                params={
+                    "on_conflict": "question_id",
+                },
+                json_data={
+                    **record,
+                    "question_id": question_id,
+                },
+                extra_headers={
+                    "Prefer": (
+                        "resolution=ignore-duplicates,"
+                        "return=representation"
+                    ),
+                },
             )
 
         if result == []:
+
             result = self.repository._request(
                 "PATCH",
                 path,
-                params={"question_id": f"eq.{question_id}"},
+                params={
+                    "question_id": f"eq.{question_id}",
+                },
                 json_data=record,
-                extra_headers={"Prefer": "return=representation"},
+                extra_headers={
+                    "Prefer": "return=representation",
+                },
             )
 
         if (
-            not isinstance(result, list) or len(result) != 1
+            not isinstance(result, list)
+            or len(result) != 1
             or not isinstance(result[0], dict)
             or result[0].get("question_id") != question_id
         ):
-            raise CloudReviewError(409, "Không thể lưu kết quả nhận diện.")
+            raise CloudReviewError(
+                409,
+                "Không thể lưu kết quả nhận diện.",
+            )
 
-        return {**result[0], "cached": False}
+        return {
+            **result[0],
+            "cached": False,
+        }
 
     def confirm_red_answer(
         self,
         question_id: str,
         answer: str | None,
     ) -> dict[str, Any]:
+
         _, question = self._owned_question(
             question_id
         )
@@ -522,11 +603,9 @@ class CloudReviewService:
             },
             json_data={
                 "user_confirmed_answer": answer,
-                "updated_at": (
-                    datetime.now(
-                        timezone.utc
-                    ).isoformat()
-                ),
+                "updated_at": datetime.now(
+                    timezone.utc
+                ).isoformat(),
             },
             extra_headers={
                 "Prefer": "return=representation",
