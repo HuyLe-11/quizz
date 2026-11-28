@@ -16,6 +16,7 @@ from .parser_context_heading import (
 )
 
 from .parser_shared_context import question_range
+from .parser_question_type import RULES, _fold
 
 
 _WRAPPER = re.compile(
@@ -42,6 +43,22 @@ _END = re.compile(
 
 _FENCE = re.compile(
     r"^\s*(`{3,}|~{3,})(.*)$"
+)
+
+# Only consume explicit response instructions.
+# Operate on accent-folded text, not stored content.
+_SECTION_TAIL = re.compile(
+    r"(?:"
+    r"(?:trong moi y [a-h]\)(?:\s*,\s*[a-h]\)){1,7}"
+    r"(?: o moi cau)?\s*,?\s*)?"
+    r"(?:thi sinh\s+)?(?:chon|danh dau|xac dinh)?\s*"
+    r"(?:la\s+)?dung\s*(?:hoac|hay|/|,|va)\s*sai"
+    r"|(?:(?:mark|select|choose|indicate)\s+)?"
+    r"(?:each statement as\s+)?true\s*(?:or|/|and)\s*false"
+    r"|(?:sai|false)"
+    r"|(?:phuong an|dap an|lua chon|answer|option|response)"
+    r"|(?:tuong\s+)?ung theo huong dan cua phieu tra loi"
+    r")[.!]?"
 )
 
 
@@ -89,6 +106,92 @@ def _structural_line(
         if _end_heading(line)
         else line
     )
+
+
+def _section_tail_end(
+    lines,
+    start,
+    heading,
+    is_section,
+):
+    """Return the last line of a verified, same-page instruction."""
+
+    original = _fold(
+        heading.strip("#*_ ")
+    )
+
+    existing = {
+        kind
+        for kind, rule in RULES.items()
+        if rule.search(original)
+    }
+
+    parts = []
+
+    for i in range(
+        start + 1,
+        min(len(lines), start + 4),
+    ):
+        line = lines[i].strip()
+
+        if (
+            not line
+            or QUESTION_START.match(line)
+            or is_section(line)
+            or _FENCE.match(line)
+            or _is_answer_key_heading(line)
+            or _end_heading(line)
+            or re.search(r"[<>|`$]", line)
+        ):
+            break
+
+        parts.append(line)
+
+        tail = _fold(
+            " ".join(parts)
+        )
+
+        if len(tail) > 240:
+            break
+
+        if not _SECTION_TAIL.fullmatch(tail):
+            continue
+
+        combined = original + " " + tail
+
+        recognized = {
+            kind
+            for kind, rule in RULES.items()
+            if rule.search(combined)
+        }
+
+        if recognized - existing:
+            return i
+
+        # Complete a response-format sentence even if
+        # its type is already explicit, or PDF word
+        # spacing is imperfect.
+        if (
+            re.search(
+                r"(?:\bmot|\bone|\ba single)$",
+                original,
+            )
+            and re.fullmatch(
+                r"(?:phuong an|dap an|lua chon|"
+                r"answer|option|response)[.!]?",
+                tail,
+            )
+        ) or (
+            "short_answer" in existing
+            and re.fullmatch(
+                r"(?:tuong\s+)?ung theo huong dan "
+                r"cua phieu tra loi[.!]?",
+                tail,
+            )
+        ):
+            return i
+
+    return start
 
 
 def _table_end(
@@ -271,6 +374,30 @@ def prepare_markup(
                     line,
                     is_section,
                 )
+
+                # Restore explicitly wrapped section
+                # instructions before structural parsing.
+                if is_section(line):
+                    end = _section_tail_end(
+                        lines,
+                        index,
+                        line,
+                        is_section,
+                    )
+
+                    if end > index:
+                        line = " ".join(
+                            [
+                                line.strip(),
+                                *[
+                                    value.strip()
+                                    for value in
+                                    lines[index + 1:end + 1]
+                                ],
+                            ]
+                        )
+
+                        index = end
 
                 expanded = expand_context_heading(
                     line,
