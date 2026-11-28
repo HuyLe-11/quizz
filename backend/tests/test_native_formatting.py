@@ -189,7 +189,7 @@ class NativeFormattingTests(unittest.TestCase):
 
         self.assertEqual(
             recognizer._native_pages(str(self.path))[1],
-            "visual_content",
+            "interactive_or_marked_page",
         )
 
 

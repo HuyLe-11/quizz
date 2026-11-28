@@ -1,4 +1,5 @@
 """Expand explicit shared-context heading variants for the legacy locator."""
+
 from __future__ import annotations
 
 import re
@@ -47,6 +48,35 @@ def expand_context_heading(
     converted only for two consecutive numbers. Body text is never repaired.
     """
 
+    if re.fullmatch(
+        r"\s*[-–—−]{3,}\s*THE END\s*[-–—−]{3,}\s*",
+        line,
+        re.I,
+    ):
+        return ["HẾT"]
+
+    # Reuse the existing reading-section locator for explicit reading
+    # instructions about other document formats.
+    # Preserve the document format name.
+
+    directive = re.match(
+        r"^(\s*(?:#{1,6}\s+)?Read\s+the\s+(?:following\s+)?)("
+        r"flyer|leaflet|notice|advertisement|brochure)\b"
+        r"(?=.{0,160}\bmark\s+the\s+letter\b)",
+        line,
+        re.I,
+    )
+
+    if directive:
+
+        return [
+            line[:directive.start(2)]
+            + "text ("
+            + directive[2]
+            + ")"
+            + line[directive.end(2):]
+        ]
+
     match = _VI.fullmatch(line)
 
     vietnamese = match is not None
@@ -94,7 +124,9 @@ def expand_context_heading(
             f"Read the following passage and answer questions {span}:",
         )
 
-    # Prefer the original wording and preserve the body.
+    # Prefer the original wording, then the original directive with a
+    # normalized range, before falling back to an equivalent directive.
+
     for candidate in (
         original,
         f"{match['prefix']}{span}:",
@@ -111,5 +143,7 @@ def expand_context_heading(
                 if body
                 else [candidate]
             )
+
+    # Do not modify the line if the installed locator cannot consume it.
 
     return [line]
