@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuiz } from "../contexts/QuizContext";
 import { getProcessedExams } from "../services/api";
+import { ExamTitleEditor } from "../components/quiz/ExamTitleEditor";
 import type { ProcessedExamSummary } from "../types/types";
 
 export function HistoryPage() {
@@ -131,6 +132,20 @@ export function HistoryPage() {
                       <h2 className="truncate text-lg font-semibold">
                         {exam.name}
                       </h2>
+
+                      <ExamTitleEditor
+                        examId={exam.id}
+                        name={exam.name}
+                        onRenamed={(name) =>
+                          setExams((previous) =>
+                            previous.map((item) =>
+                              item.id === exam.id
+                                ? { ...item, name }
+                                : item,
+                            ),
+                          )
+                        }
+                      />
 
                       <p className="mt-1 truncate text-sm text-[var(--color-text-secondary)]">
                         {exam.source_file || "Tệp PDF"}

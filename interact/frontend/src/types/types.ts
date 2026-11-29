@@ -20,6 +20,9 @@ export interface Match {
 }
 
 export interface Question {
+  section_index?: number;
+  section_label?: string;
+  pdf_question_number?: number | null;
   session_source_index?: number;
   question_id: number;
   question_record_id?: string;

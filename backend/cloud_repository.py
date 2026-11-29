@@ -855,6 +855,51 @@ class CloudRepository:
             "question_count": result["question_count"],
         }
 
+    def rename_exam(
+        self,
+        exam_id: str,
+        name: str,
+    ) -> dict[str, Any] | None:
+        """Update only the name of an owned exam."""
+
+        name = name.strip()
+
+        if not name or len(name) > 120:
+            raise ValueError("Invalid exam name.")
+
+        result = self._request(
+            "PATCH",
+            "/rest/v1/exams",
+            params={
+                "id": f"eq.{exam_id}",
+                "owner_id": f"eq.{self.user_id}",
+                "select": "id,name",
+            },
+            json_data={
+                "name": name,
+            },
+            extra_headers={
+                "Prefer": "return=representation",
+            },
+        )
+
+        if result == []:
+            return None
+
+        if (
+            not isinstance(result, list)
+            or len(result) != 1
+            or not isinstance(result[0], dict)
+            or result[0].get("id") != exam_id
+            or result[0].get("name") != name
+        ):
+            raise CloudRepositoryError(
+                "Invalid rename response."
+            )
+
+        return result[0]
+
+
     def list_exams(self) -> list[dict[str, Any]]:
         result = self._request(
             "GET",

@@ -106,7 +106,13 @@ export function QuestionCard({
         <div className="w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl p-6 md:p-8 shadow-sm animate-fade-in-up">
             <div className="flex flex-wrap items-center gap-3 mb-6">
         <span className="font-mono text-sm font-bold text-[var(--color-text-muted)]">
-          Câu {question.session_source_index ?? questionIndex + 1}
+          {question.section_label
+                      ? `${question.section_label} · Câu ${
+                          question.pdf_question_number ?? question.question_id
+                        }`
+                      : `Câu ${
+                          question.pdf_question_number ?? questionIndex + 1
+                        }`}
         </span>
 
                 <span

@@ -11,10 +11,14 @@ import type {
 } from "../../types/types";
 
 import { randomQuestionIds } from "../../utils/quizSession";
+import { renameExam } from "../../services/api";
 
 interface Props {
     exam: Exam;
-    onStart: (settings: QuizSessionSettings) => void;
+    onStart: (
+        settings: QuizSessionSettings,
+        title: string,
+    ) => void;
     onCancel: () => void;
 }
 
@@ -136,6 +140,11 @@ export function QuizSessionSetup({
         (question) => question.question_id,
     );
 
+    const [examTitle, setExamTitle] = useState(exam.title);
+    const [savingTitle, setSavingTitle] = useState(false);
+    const [titleError, setTitleError] = useState<string | null>(null);
+    const savingRef = useRef(false);
+
     const [timed, setTimed] = useState(false);
     const [minutes, setMinutes] = useState("45");
 
@@ -244,25 +253,53 @@ export function QuizSessionSetup({
         setPickerOpen(false);
     };
 
-    const handleStart = () => {
+    const handleStart = async () => {
+        const title = examTitle.trim();
+
         if (
+            savingRef.current ||
+            !title ||
+            title.length > 120 ||
             !questionCount ||
             (timed && !validDuration)
         ) {
             return;
         }
 
-        onStart({
-            durationMinutes: timed ? duration : null,
-            feedbackMode,
-            saveProgress,
-            questionIds: customScope
-                ? selectedIds
-                : allIds,
-        });
+        savingRef.current = true;
+        setSavingTitle(true);
+        setTitleError(null);
+
+        try {
+            if (
+                title !== exam.title &&
+                !exam.id.startsWith("exam-")
+            ) {
+                await renameExam(exam.id, title);
+            }
+
+            onStart({
+                durationMinutes: timed ? duration : null,
+                feedbackMode,
+                saveProgress,
+                questionIds: customScope
+                    ? selectedIds
+                    : allIds,
+            }, title);
+        } catch (error) {
+            setTitleError(
+                error instanceof Error
+                    ? error.message
+                    : "Không thể lưu tên bài kiểm tra.",
+            );
+        } finally {
+            savingRef.current = false;
+            setSavingTitle(false);
+        }
     };
 
     const handleCancel = () => {
+        if (savingRef.current) return;
         if (pickerOpen) {
             closePicker();
         } else {
@@ -360,7 +397,12 @@ export function QuizSessionSetup({
                                         <button
                                             type="button"
                                             key={question.question_id}
-                                            aria-label={`Câu ${index + 1}`}
+                                            aria-label={question.section_label
+                                                ? `${question.section_label} - Câu ${question.pdf_question_number ?? question.question_id}`
+                                                : `Câu ${index + 1}`}
+                                            title={question.section_label
+                                                ? `${question.section_label} - Câu ${question.pdf_question_number ?? question.question_id}`
+                                                : `Câu ${index + 1}`}
                                             aria-pressed={selected}
                                             onClick={() =>
                                                 toggleQuestion(
@@ -455,6 +497,30 @@ export function QuizSessionSetup({
                         </>
                     ) : (
                         <>
+                            <Section title="Tên bài kiểm tra">
+                                <input
+                                    type="text"
+                                    aria-label="Tên bài kiểm tra"
+                                    maxLength={120}
+                                    disabled={savingTitle}
+                                    value={examTitle}
+                                    onChange={(event) =>
+                                        setExamTitle(event.target.value)
+                                    }
+                                    className={numberInput}
+                                />
+
+                                <p className="text-sm text-[var(--color-text-secondary)]">
+                                    Tên bài kiểm tra được hiển thị trong lịch sử và thống kê.
+                                </p>
+
+                                {titleError && (
+                                    <p role="alert" className="text-sm text-[var(--color-danger)]">
+                                        {titleError}
+                                    </p>
+                                )}
+                            </Section>
+
                             <section className={panel}>
                                 <div className="flex items-center justify-between gap-4">
                                     <div>
@@ -607,13 +673,17 @@ export function QuizSessionSetup({
                         <button
                             type="button"
                             disabled={
+                                savingTitle ||
+                                !examTitle.trim() ||
                                 !questionCount ||
                                 (timed && !validDuration)
                             }
                             onClick={handleStart}
                             className={primaryButton}
                         >
-                            Bắt đầu làm bài ({questionCount} câu)
+                            {savingTitle
+                                ? "Đang lưu..."
+                                : `Bắt đầu làm bài (${questionCount} câu)`}
                         </button>
                     )}
                 </footer>

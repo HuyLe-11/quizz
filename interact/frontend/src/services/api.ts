@@ -255,6 +255,27 @@ export async function getExam(
     };
 }
 
+export async function renameExam(
+    examId: string,
+    name: string,
+): Promise<{ id: string; name: string }> {
+    const title = name.trim();
+
+    if (!title || title.length > 120) {
+        throw new Error(
+            "Tên bài kiểm tra phải có từ 1 đến 120 ký tự.",
+        );
+    }
+
+    return fetchApi<{ id: string; name: string }>(
+        `/exams/${encodeURIComponent(examId)}`,
+        {
+            method: "PATCH",
+            body: JSON.stringify({ name: title }),
+        },
+    );
+}
+
 export async function getProcessedExams(): Promise<
     ProcessedExamSummary[]
 > {

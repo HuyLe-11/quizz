@@ -121,8 +121,8 @@ function QuizEntry({
     <QuizSessionSetup
       exam={exam}
       onCancel={cancel}
-      onStart={(settings) => {
-        startQuiz(exam, settings);
+      onStart={(settings, title) => {
+        startQuiz({ ...exam, title }, settings);
         setStarted(true);
       }}
     />

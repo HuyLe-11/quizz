@@ -7,6 +7,7 @@ import {
 
 import { useQuiz } from "../contexts/QuizContext";
 import { getExam } from "../services/api";
+import { ExamTitleEditor } from "../components/quiz/ExamTitleEditor";
 
 import {
     QuestionContent,
@@ -428,6 +429,18 @@ function ExamPreview({
                     <h1 className="mt-2 text-3xl font-semibold">
                         {exam.title}
                     </h1>
+
+                    <ExamTitleEditor
+                        examId={exam.id}
+                        name={exam.title}
+                        onRenamed={(title) =>
+                            setExam((previous) =>
+                                previous?.id === exam.id
+                                    ? { ...previous, title }
+                                    : previous,
+                            )
+                        }
+                    />
 
                     <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
                         {exam.questions.length} câu hỏi đã trích xuất

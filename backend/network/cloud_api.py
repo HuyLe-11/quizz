@@ -33,6 +33,7 @@ try:
     from backend.engine.parser_production_model import apply_presentation, DOCUMENT_KEY
     from backend.engine.parser_inline_media import project_media
     from backend.engine.api_content_layout import normalize_exam_items
+    from backend.engine.exam_sections import ordered_exam_questions, section_metadata
     from backend.cloud_repository import (
         BUCKET,
         CloudRepository,
@@ -59,6 +60,7 @@ except ModuleNotFoundError as exc:
     from engine.parser_production_model import apply_presentation, DOCUMENT_KEY
     from engine.parser_inline_media import project_media
     from engine.api_content_layout import normalize_exam_items
+    from engine.exam_sections import ordered_exam_questions, section_metadata
     from cloud_repository import (
         BUCKET,
         CloudRepository,
@@ -564,7 +566,7 @@ def _cloud_exam_response(
     prepared: list[tuple[dict, str | None, dict]] = []
     image_paths: list[str] = []
 
-    for question in exam["questions"]:
+    for question in ordered_exam_questions(exam["questions"]):
         item = apply_presentation(_question_response(question), question, exam)
         asset = question.get("asset")
 
@@ -587,6 +589,7 @@ def _cloud_exam_response(
                 raise CloudRepositoryError("Invalid inline media path.")
         image_paths.extend(inline.values())
         _preserve_section_boundary(item, question)
+        item.update(section_metadata(question))
         prepared.append((item, image_path, inline))
 
     signed_urls = _signed_image_urls(
@@ -646,6 +649,45 @@ def list_exams(
     return {
         "success": True,
         "data": exams,
+    }
+
+
+class ExamRenamePayload(BaseModel):
+    name: str = Field(
+        min_length=1,
+        max_length=120,
+    )
+
+
+@app.patch("/api/exams/{exam_id}")
+def rename_exam(
+    exam_id: str,
+    payload: ExamRenamePayload,
+    identity: CurrentIdentity,
+):
+    name = payload.name.strip()
+
+    if not name:
+        raise HTTPException(
+            status_code=422,
+            detail="Tên bài kiểm tra không được để trống.",
+        )
+
+    with CloudRepository(*identity) as repository:
+        result = repository.rename_exam(
+            exam_id,
+            name,
+        )
+
+    if result is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Không tìm thấy đề thi.",
+        )
+
+    return {
+        "success": True,
+        "data": result,
     }
 
 
