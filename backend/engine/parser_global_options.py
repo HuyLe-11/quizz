@@ -1,4 +1,5 @@
-"""Conservative question-level recovery of observed inline choice boundaries."""
+"""Conservative question-level recovery of observed choice boundaries."""
+
 from __future__ import annotations
 
 import re
@@ -33,9 +34,16 @@ MARKER = re.compile(
     r"(?<!\S)([A-H])\.[ \t]+"
 )
 
-# This pass handles plain single-line option text only.
 UNSAFE = re.compile(
     r"[\r\n$`<>|\\]|(?:\*\*|__|~~)"
+)
+
+_BOUNDARY = re.compile(
+    r"(?<!\S)([A-H])([.):])?[ \t]+"
+)
+
+_PROTECTED = re.compile(
+    r"[$`<>|\\]|~~~|\*\*|__|~~|!\["
 )
 
 
@@ -102,7 +110,6 @@ def _source_lines(
     q: dict,
     pages: list[str],
 ) -> list[str] | None:
-
     page = q.get("page_number")
 
     if (
@@ -164,11 +171,10 @@ def _recover(
     expected: int,
     pages: list[str],
 ) -> list[dict] | None:
+    """Preserve the existing repeated-label recovery."""
 
     options = q.get("mcp_options", [])
-
     labels = _labels(q)
-
     wanted = list(LABELS[:expected])
 
     if (
@@ -183,10 +189,7 @@ def _recover(
         )
         or not any(
             ord(b) - ord(a) > 1
-            for a, b in zip(
-                labels,
-                labels[1:],
-            )
+            for a, b in zip(labels, labels[1:])
         )
         or any(
             o.get("is_correct") is not False
@@ -201,21 +204,16 @@ def _recover(
         return None
 
     result = []
-
     cursor = -1
 
     for index, option in enumerate(options):
-
         label = labels[index]
-
         value = _plain(option)
 
         if value is None:
             return None
 
-        source = _space(
-            f"{label}. {value}"
-        )
+        source = _space(f"{label}. {value}")
 
         locations = [
             i
@@ -242,9 +240,7 @@ def _recover(
         ]
 
         if not missing:
-            result.append(
-                (label, value)
-            )
+            result.append((label, value))
             continue
 
         if len(missing) != 1:
@@ -261,15 +257,9 @@ def _recover(
 
         marker = candidates[0]
 
-        left = value[
-            :marker.start()
-        ].rstrip()
+        left = value[:marker.start()].rstrip()
+        right = value[marker.end():].strip()
 
-        right = value[
-            marker.end():
-        ].strip()
-
-        # Require strong repeated-label evidence.
         tail = re.search(
             r"(?<!\w)"
             + re.escape(label)
@@ -319,10 +309,292 @@ def _recover(
             "is_correct": False,
             "order_index": index,
         }
-        for index, (
-            label,
-            value,
-        ) in enumerate(result)
+        for index, (label, value) in enumerate(result)
+    ]
+
+
+def _recover_missing_separator(
+    q,
+    expected,
+    pages,
+):
+    """Recover one missing separator in a complete A-D run.
+
+    Never invent missing labels or missing option text.
+    """
+
+    if (
+        expected != 4
+        or q.get("type") not in {"mcp", "fill_in"}
+        or not q.get("parse_fallback")
+        or q.get("requires_source_image")
+        or q.get("parser_warning")
+        or q.get("shared_passage")
+        or q.get("multiple_choice")
+        or any(
+            q.get(k)
+            for k in (
+                "match_pairs",
+                "fill_in_answers",
+                "explanation_content",
+            )
+        )
+    ):
+        return None
+
+    options = q.get("mcp_options", [])
+    labels = _labels(q)
+
+    if (
+        len(labels) >= expected
+        or labels != sorted(set(labels))
+        or any(
+            label not in "ABCD"
+            for label in labels
+        )
+        or any(
+            o.get("is_correct") is not False
+            for o in options
+        )
+    ):
+        return None
+
+    def plain(blocks):
+        if (
+            len(blocks) != 1
+            or set(blocks[0]) != {"type", "value"}
+            or blocks[0]["type"] != "text"
+            or not isinstance(
+                blocks[0]["value"],
+                str,
+            )
+            or _PROTECTED.search(
+                blocks[0]["value"]
+            )
+        ):
+            return None
+
+        return blocks[0]["value"].strip()
+
+    stem = plain(
+        q.get("question_content", [])
+    )
+
+    if not stem:
+        return None
+
+    # Reassemble the current parser fields and verify
+    # that no content or metadata would be discarded.
+
+    parts = [stem]
+
+    for option in options:
+        if set(option) != {
+            "label",
+            "content",
+            "is_correct",
+            "order_index",
+        }:
+            return None
+
+        value = plain(option["content"])
+
+        if not value:
+            return None
+
+        parts.append(
+            f"{option['label']}. {value}"
+        )
+
+    page = q.get("page_number")
+
+    if (
+        type(page) is not int
+        or not 1 <= page <= len(pages)
+    ):
+        return None
+
+    lines = pages[page - 1].splitlines()
+
+    headings = [
+        (i, m)
+        for i, line in enumerate(lines)
+        if (m := QUESTION.match(line))
+    ]
+
+    number = q.get(
+        "source_question_number",
+        q.get("question_id"),
+    )
+
+    starts = [
+        (i, m)
+        for i, m in headings
+        if int(m[1]) == number
+    ]
+
+    if len(starts) != 1:
+        return None
+
+    start, heading = starts[0]
+
+    end = next(
+        (
+            i
+            for i, _ in headings
+            if i > start
+        ),
+        len(lines),
+    )
+
+    first = lines[start][
+        heading.end():
+    ].lstrip(" .:)\t")
+
+    source = "\n".join([
+        first,
+        *lines[start + 1:end],
+    ]).strip()
+
+    if _PROTECTED.search(source):
+        return None
+
+    # Require the existing question and options to
+    # account for the entire observed source region.
+
+    def canonical(text):
+        return _space(
+            re.sub(
+                r"(?<!\S)([A-H])[.):][ \t]+",
+                r"\1. ",
+                text,
+            )
+        )
+
+    if canonical(source) != canonical(
+        "\n".join(parts)
+    ):
+        return None
+
+    markers = []
+
+    for m in _BOUNDARY.finditer(source):
+        line_start = (
+            source.rfind(
+                "\n",
+                0,
+                m.start(),
+            ) + 1
+        )
+
+        anchored = not source[
+            line_start:m.start()
+        ].strip()
+
+        previous = source[
+            :m.start()
+        ].rstrip()
+
+        after = source[m.end():]
+
+        if m[2]:
+            # Explicit labels in ambiguous positions
+            # are not accepted as new boundaries.
+
+            if (
+                not anchored
+                and not previous.endswith(
+                    (".", "!", "?")
+                )
+            ):
+                return None
+
+        elif not (
+            (
+                anchored
+                or previous.endswith(
+                    (".", "!", "?")
+                )
+            )
+            and after
+            and after[0].islower()
+        ):
+            continue
+
+        markers.append(
+            (m, anchored)
+        )
+
+    # Require exactly four observed labels in order.
+    # Only one label may have lost its separator.
+
+    if (
+        [m[1] for m, _ in markers] != list("ABCD")
+        or not markers[0][1]
+        or sum(
+            not m[2]
+            for m, _ in markers
+        ) != 1
+    ):
+        return None
+
+    new_stem = source[
+        :markers[0][0].start()
+    ].strip()
+
+    if not new_stem:
+        return None
+
+    values = []
+
+    for i, (m, _) in enumerate(markers):
+        stop = (
+            markers[i + 1][0].start()
+            if i + 1 < len(markers)
+            else len(source)
+        )
+
+        value = source[
+            m.end():stop
+        ].strip()
+
+        if (
+            not value
+            or "\n" in value
+            or not value.endswith(
+                (".", "!", "?")
+            )
+            or not any(
+                c.isalpha()
+                for c in value
+            )
+        ):
+            return None
+
+        values.append(
+            _space(value)
+        )
+
+    if not _space(stem).startswith(
+        _space(new_stem)
+    ):
+        return None
+
+    return new_stem, [
+        {
+            "label": label,
+            "content": [
+                {
+                    "type": "text",
+                    "value": value,
+                },
+            ],
+            "is_correct": False,
+            "order_index": i,
+        }
+        for i, (label, value) in enumerate(
+            zip("ABCD", values)
+        )
     ]
 
 
@@ -330,14 +602,12 @@ def recover_global_option_boundaries(
     questions: list[dict],
     pages: list[str],
 ) -> list[dict]:
-    """Recover high-evidence gaps while retaining existing review flags."""
+    """Recover high-evidence choice boundaries."""
 
     repairs = []
-
     start = 0
 
     while start < len(questions):
-
         instruction = (
             questions[start].get(
                 "section_instruction"
@@ -373,13 +643,11 @@ def recover_global_option_boundaries(
             )
 
             if len(counts) == 1:
-
                 expected, support = next(
                     iter(counts.items())
                 )
 
                 if support >= 3:
-
                     for index, q in enumerate(
                         cohort,
                         start + 1,
@@ -392,8 +660,37 @@ def recover_global_option_boundaries(
                             pages,
                         )
 
+                        reason = (
+                            "observed_repeated_label_boundaries"
+                        )
+
                         if new is None:
-                            continue
+                            recovered = (
+                                _recover_missing_separator(
+                                    q,
+                                    expected,
+                                    pages,
+                                )
+                            )
+
+                            if recovered is None:
+                                continue
+
+                            stem, new = recovered
+
+                            q["question_content"] = [
+                                {
+                                    "type": "text",
+                                    "value": stem,
+                                },
+                            ]
+
+                            q["type"] = "mcp"
+                            q["parse_fallback"] = False
+
+                            reason = (
+                                "observed_missing_label_separator"
+                            )
 
                         q["mcp_options"] = new
 
@@ -408,9 +705,7 @@ def recover_global_option_boundaries(
                             "old_labels": old,
                             "new_labels": _labels(q),
                             "peer_count": support,
-                            "reason": (
-                                "observed_repeated_label_boundaries"
-                            ),
+                            "reason": reason,
                         })
 
         start = end
