@@ -73,6 +73,7 @@ class SyllabusRepositoryTests(unittest.TestCase):
             publishable_key="mock-publishable-key",
         )
 
+
     def test_upload_and_atomic_rpc_payload_and_retrieval(self):
         seen = []
 
