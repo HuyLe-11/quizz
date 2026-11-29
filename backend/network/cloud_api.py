@@ -32,6 +32,7 @@ try:
     from backend.cloud_pipeline import process_cloud_pdf
     from backend.engine.parser_production_model import apply_presentation, DOCUMENT_KEY
     from backend.engine.parser_inline_media import project_media
+    from backend.engine.api_content_layout import normalize_exam_items
     from backend.cloud_repository import (
         BUCKET,
         CloudRepository,
@@ -57,6 +58,7 @@ except ModuleNotFoundError as exc:
     from cloud_pipeline import process_cloud_pdf
     from engine.parser_production_model import apply_presentation, DOCUMENT_KEY
     from engine.parser_inline_media import project_media
+    from engine.api_content_layout import normalize_exam_items
     from cloud_repository import (
         BUCKET,
         CloudRepository,
@@ -518,6 +520,8 @@ def _cloud_exam_response(
             else None
         )
         questions.append(item)
+
+    normalize_exam_items(questions)
 
     return {
         "id": exam["id"],
