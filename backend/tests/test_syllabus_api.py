@@ -270,6 +270,22 @@ class SyllabusAPITests(unittest.TestCase):
         self.assertEqual(work.call_args.args[0], (USER_ID, "test-user-jwt"))
         self.assertEqual(work.call_args.args[1], OTHER_DOCUMENT_ID)
 
+    @patch("backend.network.cloud_api.CloudRepository")
+    def test_generate_questions_hides_cross_owner_exam(self, factory):
+        repo = factory.return_value.__enter__.return_value
+        repo.user_id = USER_ID
+        repo.get_syllabus_document.return_value = sample_document()
+        repo.get_exam_record.return_value = None
+        response = self.client.post(
+            f"/api/syllabi/{OTHER_DOCUMENT_ID}/generate",
+            json={"topic": "Cell respiration", "exam_id": "selected-exam"},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["detail"], "Exam not found.")
+        repo.get_exam_record.assert_called_once_with("selected-exam")
+        repo.list_attempts.assert_not_called()
+        repo.match_syllabus_chunks.assert_not_called()
+
     @patch("backend.network.cloud_api._generate_syllabus_questions_sync")
     def test_generate_questions_hides_cross_owner_document(self, work):
         work.return_value = None

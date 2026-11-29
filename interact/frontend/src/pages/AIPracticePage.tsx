@@ -1,16 +1,25 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
+    ApiHttpError,
     generateSyllabusQuestions,
+    getAttemptedExams,
     getSyllabi,
     uploadSyllabus,
     type GeneratedSyllabusQuestion,
     type SyllabusDocument,
     type SyllabusQuestionGenerationResult,
 } from "../services/api";
+import type { AttemptedExam } from "../services/attemptHistory";
 
 const fieldClassName = "mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]";
 const cardClassName = "rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5";
+const attemptDate = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short" });
+
+type AttemptHistory =
+    | { status: "loading" }
+    | { status: "error"; message: string }
+    | { status: "ready"; exams: AttemptedExam[] };
 
 export function AIPracticePage() {
     const [syllabi, setSyllabi] = useState<SyllabusDocument[]>([]);
@@ -29,9 +38,39 @@ export function AIPracticePage() {
     const [questionCount, setQuestionCount] = useState(5);
     const [difficulty, setDifficulty] = useState<"easy" | "medium" | "hard">("medium");
     const [generating, setGenerating] = useState(false);
+    const generationInFlight = useRef(false);
+    const [useHistory, setUseHistory] = useState(false);
+    const [examId, setExamId] = useState("");
+    const [history, setHistory] = useState<AttemptHistory>({ status: "loading" });
+    const [historyRevision, setHistoryRevision] = useState(0);
     const [generationError, setGenerationError] = useState<string | null>(null);
     const [result, setResult] = useState<SyllabusQuestionGenerationResult | null>(null);
     const [answers, setAnswers] = useState<Record<number, number>>({});
+    const selectedExam = history.status === "ready"
+        ? history.exams.find((exam) => exam.id === examId)
+        : undefined;
+
+    useEffect(() => {
+        if (!useHistory) return;
+        const controller = new AbortController();
+        void getAttemptedExams(controller.signal).then((exams) => {
+            if (!controller.signal.aborted) setHistory({ status: "ready", exams });
+        }).catch((error: unknown) => {
+            if (!controller.signal.aborted) {
+                setHistory({
+                    status: "error",
+                    message: error instanceof Error ? error.message : "Không thể tải lịch sử làm bài.",
+                });
+            }
+        });
+        return () => controller.abort();
+    }, [useHistory, historyRevision]);
+
+    function reloadHistory() {
+        setExamId("");
+        setHistory({ status: "loading" });
+        setHistoryRevision((revision) => revision + 1);
+    }
 
     useEffect(() => {
         let active = true;
@@ -92,7 +131,9 @@ export function AIPracticePage() {
 
     async function handleGenerate(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (!selectedId || !topic.trim()) return;
+        if (generationInFlight.current || uploading || !selectedId || !topic.trim()
+            || (useHistory && !selectedExam)) return;
+        generationInFlight.current = true;
         setGenerating(true);
         setGenerationError(null);
         setResult(null);
@@ -103,13 +144,23 @@ export function AIPracticePage() {
                 question_count: questionCount,
                 difficulty,
                 language: "vi",
+                ...(useHistory && selectedExam ? { exam_id: selectedExam.id } : {}),
             });
             setResult(generated);
         } catch (error) {
-            setGenerationError(
-                error instanceof Error ? error.message : "Không thể tạo câu hỏi lúc này.",
-            );
+            if (error instanceof ApiHttpError && error.status === 404 && error.message === "Exam not found.") {
+                reloadHistory();
+                setGenerationError("Đề thi đã chọn không còn tồn tại hoặc bạn không có quyền truy cập. Hãy chọn đề khác hoặc tắt cá nhân hóa.");
+            } else if (error instanceof ApiHttpError && (error.status === 429
+                || (error.status === 503 && /quota/i.test(error.message)))) {
+                setGenerationError("Dịch vụ AI tạm hết hạn mức. Hãy thử lại sau.");
+            } else if (error instanceof ApiHttpError && [502, 504].includes(error.status)) {
+                setGenerationError("Dịch vụ AI không tạo được câu hỏi hoặc phản hồi quá lâu. Hãy thử lại sau.");
+            } else {
+                setGenerationError(error instanceof Error ? error.message : "Không thể tạo câu hỏi lúc này.");
+            }
         } finally {
+            generationInFlight.current = false;
             setGenerating(false);
         }
     }
@@ -126,7 +177,7 @@ export function AIPracticePage() {
                 </p>
             </header>
 
-            <div className="grid gap-5 lg:grid-cols-[0.9fr_1.1fr]">
+            <div className="grid gap-5 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
                 <section className={cardClassName} aria-labelledby="syllabus-heading">
                     <h2 id="syllabus-heading" className="text-lg font-semibold">Đề cương</h2>
                     {loadingSyllabi ? (
@@ -138,7 +189,7 @@ export function AIPracticePage() {
                     ) : (
                         <label className="mt-4 block text-sm font-medium">
                             Chọn đề cương
-                            <select className={fieldClassName} value={selectedId} onChange={(event) => {
+                            <select className={fieldClassName} value={selectedId} disabled={generating} onChange={(event) => {
                                 setSelectedId(event.target.value);
                                 setResult(null);
                                 setAnswers({});
@@ -173,7 +224,7 @@ export function AIPracticePage() {
                             }} />
                         </label>
                         {uploadMessage && <p role="status" className="text-sm text-[var(--color-text-secondary)]">{uploadMessage}</p>}
-                        <button type="submit" disabled={uploading} className="rounded-lg bg-[var(--color-primary)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:cursor-wait disabled:opacity-60">
+                        <button type="submit" disabled={uploading || generating} className="rounded-lg bg-[var(--color-primary)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:cursor-wait disabled:opacity-60">
                             {uploading ? "Đang tải và xử lý…" : "Tải đề cương lên"}
                         </button>
                     </form>
@@ -181,7 +232,8 @@ export function AIPracticePage() {
 
                 <section className={cardClassName} aria-labelledby="generate-heading">
                     <h2 id="generate-heading" className="text-lg font-semibold">Tạo câu hỏi ôn tập</h2>
-                    <form className="mt-4 space-y-4" onSubmit={handleGenerate}>
+                    <form className="mt-4" onSubmit={handleGenerate} aria-busy={generating}>
+                        <fieldset className="min-w-0 space-y-4" disabled={generating}>
                         <label className="block text-sm font-medium" htmlFor="practice-topic">
                             Chủ đề
                             <input id="practice-topic" className={fieldClassName} value={topic} maxLength={300} required placeholder="Ví dụ: Minimax và alpha-beta pruning" onChange={(event) => setTopic(event.target.value)} />
@@ -200,10 +252,59 @@ export function AIPracticePage() {
                                 </select>
                             </label>
                         </div>
+                        <div className="space-y-3 rounded-lg border border-[var(--color-border)] p-3">
+                            <label className="flex items-start gap-2 text-sm font-medium">
+                                <input
+                                    className="mt-0.5 accent-[var(--color-primary)]"
+                                    type="checkbox"
+                                    checked={useHistory}
+                                    onChange={(event) => {
+                                        setUseHistory(event.target.checked);
+                                        setGenerationError(null);
+                                        if (event.target.checked) reloadHistory();
+                                    }}
+                                />
+                                Cá nhân hóa dựa trên lịch sử làm bài
+                            </label>
+                            {useHistory && (
+                                <>
+                                    <p className="text-sm text-[var(--color-text-secondary)]">
+                                        AI sẽ phân tích lịch sử trả lời đúng/sai của bạn, kết hợp với đề cương để sinh câu hỏi tập trung vào kiến thức và kỹ năng cần cải thiện.
+                                        Hãy chọn đề thi và đề cương cùng môn học.
+                                    </p>
+                                    {history.status === "loading" && <p role="status" className="text-sm">Đang tải lịch sử làm bài…</p>}
+                                    {history.status === "error" && (
+                                        <div className="space-y-2 text-sm">
+                                            <p role="alert" className="text-[var(--color-danger)]">Không thể tải lịch sử làm bài. {history.message}</p>
+                                            <button type="button" onClick={reloadHistory} className="font-medium text-[var(--color-primary)] underline">Tải lại lịch sử</button>
+                                            <p>Tắt cá nhân hóa để tiếp tục với đề cương.</p>
+                                        </div>
+                                    )}
+                                    {history.status === "ready" && (history.exams.length ? (
+                                        <label className="block text-sm font-medium">
+                                            Chọn đề thi đã luyện tập
+                                            <select className={fieldClassName} required value={examId} onChange={(event) => {
+                                                setExamId(event.target.value);
+                                                setGenerationError(null);
+                                            }}>
+                                                <option value="">Chọn một đề thi</option>
+                                                {history.exams.map((exam) => (
+                                                    <option key={exam.id} value={exam.id}>
+                                                        {exam.title} · {exam.attemptCount} lượt · {exam.latestScore}% · {attemptDate.format(exam.latestCompletedAt)}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                            {!selectedExam && <span className="mt-1 block text-[var(--color-text-secondary)]">Chọn đề thi để tạo câu hỏi có sử dụng lịch sử.</span>}
+                                        </label>
+                                    ) : <p role="status" className="text-sm">Bạn chưa có lịch sử làm bài. Tắt cá nhân hóa để tiếp tục với đề cương.</p>)}
+                                </>
+                            )}
+                        </div>
                         {generationError && <p role="alert" className="text-sm text-[var(--color-danger)]">{generationError}</p>}
-                        <button type="submit" disabled={generating || !selectedId || !topic.trim()} className="rounded-lg bg-[var(--color-primary)] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">
+                        <button type="submit" disabled={generating || uploading || !selectedId || !topic.trim() || (useHistory && !selectedExam)} className="rounded-lg bg-[var(--color-primary)] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">
                             {generating ? "AI đang tạo câu hỏi…" : "Tạo câu hỏi"}
                         </button>
+                        </fieldset>
                     </form>
                     {result?.status === "insufficient_context" && (
                         <p role="status" className="mt-5 rounded-lg border border-[var(--color-warning)] bg-[var(--color-warning-light)] p-4 text-sm">
@@ -216,7 +317,7 @@ export function AIPracticePage() {
             {result?.status === "generated" && (
                 <section className="mt-7 space-y-4" aria-label="Câu hỏi được tạo">
                     <div>
-                        <h2 className="text-xl font-semibold">{result.questions.length} câu hỏi · {result.document_title}</h2>
+                        <h2 className="text-xl font-semibold [overflow-wrap:anywhere]">{result.questions.length} câu hỏi · {result.document_title}</h2>
                         <p className="mt-1 text-sm text-[var(--color-text-secondary)]">Chọn một đáp án để xem kết quả và giải thích.</p>
                     </div>
                     {result.questions.map((question, index) => (
@@ -237,7 +338,7 @@ export function AIPracticePage() {
     );
 }
 
-function QuestionResultCard({
+export function QuestionResultCard({
     question,
     index,
     selectedAnswer,
@@ -254,7 +355,8 @@ function QuestionResultCard({
 
     return (
         <article className={cardClassName}>
-            <h3 className="font-semibold">Câu {index + 1}. {question.question}</h3>
+            <h3 className="font-semibold">Câu {index + 1}</h3>
+            <PracticeText content={question.question} />
             <div className="mt-4 grid gap-2">
                 {question.options.map((option, optionIndex) => {
                     const isAnswer = optionIndex === question.correct_answer_index;
@@ -274,8 +376,8 @@ function QuestionResultCard({
                             onClick={() => onSelect(optionIndex)}
                             className={`flex items-start gap-3 rounded-lg border p-3 text-left text-sm transition-colors disabled:cursor-default ${stateClass}`}
                         >
-                            <span className="font-semibold">{option.label}.</span>
-                            <span>{option.content}</span>
+                            <span className="shrink-0 font-semibold">{option.label}.</span>
+                            <PracticeText content={option.content} />
                         </button>
                     );
                 })}
@@ -285,7 +387,7 @@ function QuestionResultCard({
                     <p className={`font-semibold ${isCorrect ? "text-[var(--color-success)]" : "text-[var(--color-danger)]"}`}>
                         {isCorrect ? "Chính xác!" : `Chưa chính xác. Đáp án: ${question.correct_answer}.`}
                     </p>
-                    <p><span className="font-medium">Giải thích: </span>{question.explanation}</p>
+                    <div><span className="font-medium">Giải thích:</span><PracticeText content={question.explanation} /></div>
                     <p className="text-[var(--color-text-secondary)]">
                         <span className="font-medium">Mức grounding: </span>
                         {question.grounding_type === "source_supported"
@@ -299,5 +401,19 @@ function QuestionResultCard({
                 </div>
             )}
         </article>
+    );
+}
+
+function PracticeText({ content }: { content: string }) {
+    // Render model output as React text, including any HTML-like SQL or code.
+    const parts = content.split(/```[^\r\n]*\r?\n([\s\S]*?)```/);
+    return (
+        <span className="block min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {parts.map((part, index) => index % 2 === 0 ? part : (
+                <code key={index} className="my-2 block rounded border border-[var(--color-border)] bg-[var(--color-bg-secondary)] p-2 font-mono text-sm">
+                    {part}
+                </code>
+            ))}
+        </span>
     );
 }
