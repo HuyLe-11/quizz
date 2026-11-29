@@ -15,6 +15,8 @@ POLICY = "image_rewrite_240dpi_q92_v1"
 FAST_SCAN_POLICY = "scan_long_edge_1800_jpeg55_v1"
 NORMALIZED_SCAN_POLICY = "scan_normalized_900pt_1800px_jpeg55_v2"
 
+CLEAN_SCAN_POLICY = "scan_remove_red_circle_v1"
+
 THRESHOLD = 1024 * 1024
 FAST_THRESHOLD = 128 * 1024
 SCAN_LONG_EDGE_PIXELS = 1800
@@ -80,13 +82,53 @@ def _scan_long_edge(page):
     return None
 
 
+def _strip_red_scan_circles(doc):
+    """Remove only unfilled red circle annotations on scan pages."""
+
+    removed = 0
+
+    for page in doc:
+        if (
+            page.first_annot is None
+            or _scan_long_edge(page) is None
+        ):
+            continue
+
+        xrefs = []
+
+        for annot in page.annots() or ():
+            colors = annot.colors or {}
+            stroke = colors.get("stroke") or []
+
+            if (
+                annot.type[0] == pymupdf.PDF_ANNOT_CIRCLE
+                and len(stroke) == 3
+                and stroke[0] >= 0.8
+                and stroke[1] <= 0.2
+                and stroke[2] <= 0.2
+                and not colors.get("fill")
+            ):
+                xrefs.append(annot.xref)
+
+        for xref in xrefs:
+            page.delete_annot(
+                page.load_annot(xref)
+            )
+            removed += 1
+
+    return removed
+
+
 def _compress_scan_pages(doc, normalize_size):
     edges = [
         _scan_long_edge(page)
         for page in doc
     ]
 
-    if not any(edge is not None for edge in edges):
+    if not any(
+        edge is not None
+        for edge in edges
+    ):
         return None
 
     expected = _signature(doc)
@@ -147,7 +189,12 @@ def _compress_scan_pages(doc, normalize_size):
             if page_scale != 1.0:
                 normalized_pages.add(page.number)
 
-                bounds = (0.0, 0.0, width, height)
+                bounds = (
+                    0.0,
+                    0.0,
+                    width,
+                    height,
+                )
 
                 expected[page.number] = (
                     bounds,
@@ -207,7 +254,10 @@ def _matches_signature(
         ):
             if any(
                 abs(a - b) > 0.02
-                for a, b in zip(box, expected_box)
+                for a, b in zip(
+                    box,
+                    expected_box,
+                )
             ):
                 return False
 
@@ -222,23 +272,23 @@ def prepare_transport(
     """Create an OCR-only optimized copy when beneficial."""
 
     if max_bytes < 1:
-        raise ValueError("Invalid OCR upload limit")
+        raise ValueError(
+            "Invalid OCR upload limit"
+        )
 
     fast = _fast_enabled()
-    normalize_size = fast and _normalize_enabled()
 
-    threshold = FAST_THRESHOLD if fast else THRESHOLD
+    normalize_size = (
+        fast and _normalize_enabled()
+    )
+
+    threshold = (
+        FAST_THRESHOLD
+        if fast
+        else THRESHOLD
+    )
 
     if not enabled():
-        return source, None
-
-    if (
-        not normalize_size
-        and source.stat().st_size <= min(
-            threshold,
-            max_bytes,
-        )
-    ):
         return source, None
 
     if source.resolve() == output.resolve():
@@ -248,6 +298,7 @@ def prepare_transport(
 
     policy = POLICY
     normalized_pages = set()
+    removed = 0
 
     try:
         with pymupdf.open(source) as doc:
@@ -256,52 +307,116 @@ def prepare_transport(
 
             expected = _signature(doc)
 
-            optimized = (
-                _compress_scan_pages(
-                    doc,
-                    normalize_size,
-                )
-                if fast
-                else None
-            )
+            # Work on the in-memory document only.
+            # Never save changes back to source.
 
-            if optimized is not None:
-                (
-                    data,
-                    expected,
-                    normalized_pages,
-                ) = optimized
+            removed = _strip_red_scan_circles(doc)
 
-                policy = (
-                    NORMALIZED_SCAN_POLICY
-                    if normalized_pages
-                    else FAST_SCAN_POLICY
-                )
+            clean = None
 
-            else:
-                if (
-                    source.stat().st_size
-                    <= min(threshold, max_bytes)
-                ):
-                    return source, None
-
-                if not hasattr(doc, "rewrite_images"):
-                    return source, None
-
-                doc.rewrite_images(
-                    dpi_threshold=300,
-                    dpi_target=240,
-                    quality=92,
-                    bitonal=False,
-                )
-
-                data = doc.tobytes(
+            if removed:
+                clean = doc.tobytes(
                     garbage=4,
                     deflate=True,
                     no_new_id=True,
                 )
 
-        if len(data) >= source.stat().st_size:
+            needs_normalization = (
+                clean is not None
+                and normalize_size
+                and any(
+                    _scan_long_edge(page) is not None
+                    and max(
+                        page.rect.width,
+                        page.rect.height,
+                    ) > SCAN_LONG_EDGE_POINTS
+                    for page in doc
+                )
+            )
+
+            # Prefer a lossless clean copy for small
+            # marked scans. Avoid unnecessary JPEG
+            # recompression of low-resolution text.
+
+            if (
+                clean is not None
+                and len(clean) <= max_bytes
+                and not needs_normalization
+            ):
+                data = clean
+                policy = CLEAN_SCAN_POLICY
+
+            else:
+                if (
+                    clean is None
+                    and not normalize_size
+                    and source.stat().st_size
+                    <= min(threshold, max_bytes)
+                ):
+                    return source, None
+
+                optimized = (
+                    _compress_scan_pages(
+                        doc,
+                        normalize_size,
+                    )
+                    if fast
+                    else None
+                )
+
+                if optimized is not None:
+                    (
+                        data,
+                        expected,
+                        normalized_pages,
+                    ) = optimized
+
+                    policy = (
+                        NORMALIZED_SCAN_POLICY
+                        if normalized_pages
+                        else FAST_SCAN_POLICY
+                    )
+
+                    if removed:
+                        policy += "_red_circle_free_v1"
+
+                elif clean is not None:
+                    data = clean
+                    policy = CLEAN_SCAN_POLICY
+
+                else:
+                    if (
+                        source.stat().st_size
+                        <= min(threshold, max_bytes)
+                    ):
+                        return source, None
+
+                    if not hasattr(
+                        doc,
+                        "rewrite_images",
+                    ):
+                        return source, None
+
+                    doc.rewrite_images(
+                        dpi_threshold=300,
+                        dpi_target=240,
+                        quality=92,
+                        bitonal=False,
+                    )
+
+                    data = doc.tobytes(
+                        garbage=4,
+                        deflate=True,
+                        no_new_id=True,
+                    )
+
+        # Removing red marks is a fidelity improvement,
+        # even when the clean copy is not smaller.
+
+        if (
+            not removed
+            and len(data) >= source.stat().st_size
+        ):
             return source, None
 
         with pymupdf.open(
@@ -317,6 +432,12 @@ def prepare_transport(
                     "paddleocr:transport "
                     "status=signature_mismatch"
                 )
+
+                if removed:
+                    raise RuntimeError(
+                        "Clean scan signature mismatch"
+                    )
+
                 return source, None
 
     except (
@@ -326,14 +447,25 @@ def prepare_transport(
         AttributeError,
         pymupdf.FileDataError,
     ):
+        if removed:
+            raise
+
         logger.warning(
             "paddleocr:transport "
             "status=optimization_unavailable"
         )
+
         return source, None
 
     with output.open("xb") as file:
         file.write(data)
+
+    if removed:
+        logger.info(
+            "paddleocr:scan_marks status=removed "
+            "count=%d",
+            removed,
+        )
 
     logger.info(
         "paddleocr:transport status=optimized "
