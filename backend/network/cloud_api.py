@@ -473,6 +473,90 @@ def _signed_image_urls(
     return signed_urls
 
 
+def _preserve_section_boundary(item, question):
+    """Restore a verified leading section block in display text."""
+
+    import re
+    import unicodedata
+
+    blocks = question.get("question_content") or []
+    text = item.get("question")
+
+    if len(blocks) < 2 or not isinstance(text, str):
+        return
+
+    first = blocks[0]
+
+    if not isinstance(first, dict) or first.get("type") != "text":
+        return
+
+    heading = first.get("value")
+
+    if not isinstance(heading, str):
+        return
+
+    def fold(value):
+        return "".join(
+            c for c in unicodedata.normalize(
+                "NFD", value.casefold()
+            )
+            if not unicodedata.combining(c)
+        ).replace("đ", "d")
+
+    prefix = (
+        r"^(?:phan|part|section)\s+"
+        r"(?:[ivxlcdm]+|\d+)\s*[.:)\-–—]"
+    )
+
+    heading = re.sub(
+        r"^\s*#{1,6}\s+",
+        "",
+        heading,
+    ).strip()
+
+    if not re.match(
+        prefix,
+        fold(" ".join(heading.split())),
+    ):
+        return
+
+    expected = heading.split()
+
+    start = re.match(
+        r"\s*(?:#{1,6}[ \t]+)?",
+        text,
+    ).end()
+
+    words = list(
+        re.finditer(r"\S+", text[start:])
+    )
+
+    if len(words) <= len(expected):
+        return
+
+    actual = [
+        fold(m.group())
+        for m in words[:len(expected)]
+    ]
+
+    if actual != [
+        fold(w) for w in expected
+    ]:
+        return
+
+    end = (
+        start
+        + words[len(expected) - 1].end()
+    )
+
+    rest = text[end:].lstrip()
+
+    if rest:
+        item["question"] = (
+            text[:end] + "\n\n" + rest
+        )
+
+
 def _cloud_exam_response(
     repository: CloudRepository,
     exam: dict,
@@ -502,6 +586,7 @@ def _cloud_exam_response(
             if not isinstance(path, str) or not path.startswith(prefix) or not path[len(prefix):].startswith("question-") or "/" in path[len(prefix):] or "\\" in path:
                 raise CloudRepositoryError("Invalid inline media path.")
         image_paths.extend(inline.values())
+        _preserve_section_boundary(item, question)
         prepared.append((item, image_path, inline))
 
     signed_urls = _signed_image_urls(
