@@ -265,7 +265,7 @@ class DurableUploadJobs:
 
                 message = (
                     "Không thể xử lý PDF. "
-                    "Hãy kiểm tra log backend."
+                    "Hãy kiểm tra lịch sử đề thi trước khi tải lại."
                 )
 
             else:

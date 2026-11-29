@@ -391,6 +391,7 @@ export async function generateSyllabusQuestions(
 export async function cropQuestionImage(
     questionRecordId: string,
     force = false,
+    preview = false,
 ) {
     const result = await fetchApi<{
         image_url: string;
@@ -399,7 +400,7 @@ export async function cropQuestionImage(
         source: string;
         cached: boolean;
     }>(
-        `/questions/${questionRecordId}/crop-image?force=${force}`,
+        `/questions/${questionRecordId}/crop-image?force=${force}&preview=${preview}`,
         {
             method: "POST",
         },
@@ -408,7 +409,12 @@ export async function cropQuestionImage(
 
     return {
         ...result,
-        image_url: resolveApiUrl(result.image_url) || "",
+        image_url:
+            preview &&
+            typeof result.image_url === "string" &&
+            result.image_url.startsWith("data:image/png;base64,")
+                ? result.image_url
+                : resolveApiUrl(result.image_url) || "",
     };
 }
 

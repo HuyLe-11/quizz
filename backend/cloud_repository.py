@@ -397,10 +397,26 @@ class CloudRepository:
             duration,
         )
 
-        if (
-            not_found_ok
-            and self._storage_object_not_found(response)
-        ):
+        if path == "/rest/v1/rpc/quizpdf_create_exam_bundle":
+
+            try:
+                request_bytes = response.request.headers.get(
+                    "Content-Length",
+                    "unknown",
+                )
+
+            except (RuntimeError, AttributeError):
+                request_bytes = "unknown"
+
+            logger.info(
+                "cloud=exam_rpc status=%d "
+                "request_bytes=%s duration_seconds=%.2f",
+                response.status_code,
+                request_bytes,
+                time.monotonic() - started,
+            )
+
+        if not_found_ok and self._storage_object_not_found(response):
             return None
 
         if response.status_code >= 400:
@@ -1855,29 +1871,51 @@ class CloudRepository:
         # Checkpoint retries verify objects before uploading.
 
         try:
-
-            if source_preuploaded:
-
-                logger.info(
-                    "cloud=storage_source "
-                    "status=direct_reused object=%s",
-                    pdf_path,
+            if (
+                image_uploads
+                and not source_preuploaded
+                and workers > 1
+                and os.getenv(
+                    "QUIZPDF_PARALLEL_STORAGE_BUNDLE",
+                    "0",
+                ) == "1"
+            ):
+                self._upload_images_concurrently(
+                    [
+                        (
+                            pdf_path,
+                            pdf_contents,
+                            "application/pdf",
+                        ),
+                        *image_uploads,
+                    ],
+                    workers,
+                    resume_existing=resume_existing,
                 )
 
             else:
+                if source_preuploaded:
 
-                self._ensure_object(
-                    pdf_path,
-                    pdf_contents,
-                    "application/pdf",
-                    check_existing=resume_existing,
+                    logger.info(
+                        "cloud=storage_source "
+                        "status=direct_reused object=%s",
+                        pdf_path,
+                    )
+
+                else:
+
+                    self._ensure_object(
+                        pdf_path,
+                        pdf_contents,
+                        "application/pdf",
+                        check_existing=resume_existing,
+                    )
+
+                self._upload_images_concurrently(
+                    image_uploads,
+                    workers,
+                    resume_existing=resume_existing,
                 )
-
-            self._upload_images_concurrently(
-                image_uploads,
-                workers,
-                resume_existing=resume_existing,
-            )
 
         except Exception:
 

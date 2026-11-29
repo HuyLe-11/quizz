@@ -77,7 +77,7 @@ def _public_failure(error: Exception) -> tuple[int, str]:
     if isinstance(error, PaddleOCRTimeoutError):
         return (
             504,
-            "PaddleOCR phản hồi quá lâu. PDF chưa được xử lý "
+            "Dịch vụ xử lý PDF phản hồi quá lâu. Tài liệu chưa được xử lý "
             "thành công; vui lòng kiểm tra trạng thái trước "
             "khi tải lại.",
         )
@@ -85,7 +85,7 @@ def _public_failure(error: Exception) -> tuple[int, str]:
     if isinstance(error, PaddleOCRNoTextError):
         return (
             422,
-            "PaddleOCR không nhận diện được văn bản trong PDF. "
+            "Không nhận diện được văn bản trong PDF. "
             "Hãy kiểm tra chất lượng tài liệu và thử lại.",
         )
 
@@ -93,40 +93,40 @@ def _public_failure(error: Exception) -> tuple[int, str]:
         if getattr(error, "provider_code", None) == 10010:
             return (
                 503,
-                "PaddleOCR queue is full. Please retry later. "
-                "Completed batches are preserved.",
+                "Dịch vụ xử lý PDF đang quá tải. Vui lòng thử lại sau. "
+                "Tiến độ đã hoàn thành có thể được sử dụng lại.",
             )
 
         if error.status_code == 429:
             return (
                 503,
-                "PaddleOCR đang giới hạn số yêu cầu. "
+                "Dịch vụ xử lý PDF đang bận. "
                 "Hãy thử lại sau.",
             )
         if error.status_code in {401, 403}:
             return (
                 502,
-                "PaddleOCR từ chối xác thực từ backend. "
-                "Hãy kiểm tra cấu hình máy chủ.",
+                "Dịch vụ nhận dạng tài liệu tạm thời không khả dụng. "
+                "Vui lòng thử lại sau.",
             )
         return (
             502,
-            "PaddleOCR trả về lỗi từ nhà cung cấp. "
-            "Hãy kiểm tra log backend.",
+            "Không thể nhận dạng tài liệu lúc này. "
+            "Vui lòng thử lại sau.",
         )
 
     if isinstance(error, PaddleOCRJobFailedError):
         return (
             502,
-            "PaddleOCR báo tác vụ nhận dạng thất bại. "
-            "Hãy kiểm tra tệp PDF hoặc thử model khác.",
+            "Không thể nhận dạng tài liệu. "
+            "Hãy kiểm tra tệp PDF và thử lại.",
         )
 
     if isinstance(error, CloudRepositoryError):
         return (
             502,
-            "Không lưu được đề vào Supabase. "
-            "Hãy kiểm tra kết nối và log backend.",
+            "Chưa thể xác nhận đề đã được lưu. "
+            "Hãy kiểm tra lịch sử đề thi trước khi tải lại.",
         )
 
     if (
@@ -135,14 +135,14 @@ def _public_failure(error: Exception) -> tuple[int, str]:
     ):
         return (
             503,
-            "Backend chưa cấu hình token PaddleOCR.",
+            "Dịch vụ nhận dạng tài liệu tạm thời không khả dụng. Vui lòng thử lại sau.",
         )
 
     if isinstance(error, (TimeoutError, httpx.TimeoutException)):
         return (
             504,
             "Một dịch vụ xử lý PDF phản hồi quá lâu. "
-            "Hãy kiểm tra log backend.",
+            "Hãy kiểm tra lịch sử đề thi trước khi tải lại.",
         )
 
     network_error = _network_cause(error)
@@ -154,7 +154,7 @@ def _public_failure(error: Exception) -> tuple[int, str]:
             return (
                 504,
                 "Kết nối tới dịch vụ xử lý PDF đã hết thời gian. "
-                "Hãy kiểm tra log backend.",
+                "Hãy kiểm tra lịch sử đề thi trước khi tải lại.",
             )
         return (
             503,
@@ -164,7 +164,7 @@ def _public_failure(error: Exception) -> tuple[int, str]:
 
     return (
         500,
-        "Không thể xử lý PDF. Hãy kiểm tra log backend.",
+        "Không thể xử lý PDF lúc này. Hãy kiểm tra lịch sử đề thi trước khi tải lại.",
     )
 
 
