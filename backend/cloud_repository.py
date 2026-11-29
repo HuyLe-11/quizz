@@ -729,8 +729,28 @@ class CloudRepository:
         if not isinstance(metadata, dict):
             raise ValueError("Syllabus metadata must be an object.")
         document_data["metadata"] = metadata
+
+        # Keep the original filename in database metadata.
+        # Supabase Storage object names must use a safe filename.
+        # The document UUID already guarantees an isolated Storage namespace.
+        # Preserve existing simple ASCII filenames for retry compatibility.
+        original_filename = PurePosixPath(
+            document_data["source_file"]
+        ).name
+
+        storage_filename = (
+            original_filename
+            if re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9._-]*\.pdf",
+                original_filename,
+                flags=re.IGNORECASE | re.ASCII,
+            )
+            else "syllabus.pdf"
+        )
+
         document_data["source_path"] = self._object_path(
-            "syllabi", f"{document_id}/{PurePosixPath(document_data['source_file']).name}"
+            "syllabi",
+            f"{document_id}/{storage_filename}",
         )
 
         if not isinstance(chunks, list) or not chunks:
