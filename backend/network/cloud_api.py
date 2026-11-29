@@ -1308,7 +1308,9 @@ def get_upload_job(
 def crop_question_image(
     question_record_id: str,
     identity: CurrentIdentity,
+    response: Response,
     force: bool = False,
+    preview: bool = False,
 ):
     """Create or retrieve an owner-scoped cropped image."""
 
@@ -1318,7 +1320,10 @@ def crop_question_image(
         result = service.crop_image(
             question_record_id,
             force=force,
+            **({"preview": True} if preview else {}),
         )
+
+    response.headers["Cache-Control"] = "private, no-store"
 
     return {
         "success": True,

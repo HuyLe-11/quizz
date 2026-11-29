@@ -106,6 +106,7 @@ function SourceImagePanel({
             const result = await cropQuestionImage(
                 recordId,
                 force,
+                true,
             );
 
             if (

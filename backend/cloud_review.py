@@ -4,7 +4,9 @@ Question ownership is enforced by PostgreSQL RLS.
 All Supabase requests use the authenticated user's JWT.
 """
 
+import base64
 import hashlib
+import time
 import logging
 import tempfile
 
@@ -13,6 +15,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 from uuid import UUID
+
+try:
+    from backend.source_pdf_cache import SOURCE_PDF_CACHE
+except ModuleNotFoundError as exc:
+    if exc.name != "backend":
+        raise
+    from source_pdf_cache import SOURCE_PDF_CACHE
 
 from backend.cloud_repository import (
     BUCKET,
@@ -136,7 +145,7 @@ class CloudReviewService:
                     "id,exam_id,question_id,"
                     "source_question_number,page_number,"
                     "question_assets(*),"
-                    "exams!inner(id,owner_id,source_path,extra)"
+                    "exams!inner(id,owner_id,source_path,source_sha256,extra)"
                 ),
             },
         )
@@ -184,7 +193,56 @@ class CloudReviewService:
 
         # CloudRepository validates the owner's Storage prefix.
 
+        owner = self.repository.user_id
+
+        if not path.startswith(f"{owner}/"):
+            raise CloudReviewError(
+                403,
+                "Không có quyền truy cập PDF.",
+            )
+
+        key = SOURCE_PDF_CACHE.key(
+            self.repository.base_url,
+            owner,
+            path,
+            exam.get("source_sha256"),
+        )
+
+        cached = SOURCE_PDF_CACHE.get(key)
+
+        if cached is not None:
+            logger.info(
+                "cloud=source_pdf_cache status=hit bytes=%d",
+                len(cached),
+            )
+
+            return cached
+
+        started = time.monotonic()
+
         pdf = self.repository.download_object(path)
+
+        if (
+            key is not None
+            and hashlib.sha256(pdf).hexdigest() != key[3]
+        ):
+            raise CloudReviewError(
+                409,
+                "PDF gốc không khớp với đề thi.",
+            )
+
+        stored = SOURCE_PDF_CACHE.put(
+            key,
+            pdf,
+        )
+
+        logger.info(
+            "cloud=source_pdf_cache status=miss "
+            "stored=%s bytes=%d duration_seconds=%.2f",
+            stored,
+            len(pdf),
+            time.monotonic() - started,
+        )
 
         if not pdf.startswith(b"%PDF-"):
             raise CloudReviewError(
@@ -285,6 +343,8 @@ class CloudReviewService:
         self,
         question_id: str,
         force: bool = False,
+        *,
+        preview: bool = False,
     ) -> dict[str, Any]:
 
         exam, question = self._owned_crop_question(
@@ -363,6 +423,33 @@ class CloudReviewService:
                     422,
                     "Không thể tạo ảnh câu hỏi.",
                 ) from exc
+
+        # Small temporary previews need no Storage write
+        # or signed URL.
+        #
+        # Larger crops retain the existing durable path.
+
+        if preview and len(image_bytes) <= 2 * 1024 * 1024:
+
+            logger.info(
+                "cloud=question_preview status=completed "
+                "question=%s bytes=%d",
+                question_id,
+                len(image_bytes),
+            )
+
+            return {
+                "image_url": (
+                    "data:image/png;base64,"
+                    + base64.b64encode(
+                        image_bytes
+                    ).decode("ascii")
+                ),
+                "crop_status": "success",
+                "page_number": asset.get("page_number"),
+                "source": asset.get("source"),
+                "cached": False,
+            }
 
         # Storage writes remain restricted by the owner's RLS policy.
 

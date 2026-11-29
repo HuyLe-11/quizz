@@ -91,6 +91,13 @@ except ModuleNotFoundError as exc:
     )
 
 
+try:
+    from backend.source_pdf_cache import SOURCE_PDF_CACHE
+except ModuleNotFoundError as exc:
+    if exc.name != "backend":
+        raise
+    from source_pdf_cache import SOURCE_PDF_CACHE
+
 logger = logging.getLogger("quizpdf")
 
 Progress = Callable[[str], None]
@@ -543,6 +550,16 @@ def process_cloud_pdf(
             resume_existing=(cached is not None),
             **({"source_preuploaded": True} if direct_exam_id else {}),
         )
+
+    SOURCE_PDF_CACHE.put(
+        SOURCE_PDF_CACHE.key(
+            repository.base_url,
+            user_id,
+            f"{user_id}/pdfs/{exam['id']}.pdf",
+            exam.get("source_sha256"),
+        ),
+        contents,
+    )
 
     checkpoint.delete()
 
