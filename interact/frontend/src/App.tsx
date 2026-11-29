@@ -1,9 +1,11 @@
 import {
     BrowserRouter,
+    Link,
     Navigate,
     Route,
     Routes,
     useLocation,
+    useParams,
 } from "react-router-dom";
 
 import {
@@ -24,11 +26,16 @@ import { AttemptReview } from "./pages/AttemptReview";
 import { HistoryPage } from "./pages/HistoryPage";
 import { ExamPreviewPage } from "./pages/ExamPreviewPage";
 import { AIPracticePage } from "./pages/AIPracticePage";
-
-
-import { configureAuthenticatedApi } from "./services/api";
-import { requireSupabase } from "./services/supabase";
+import { ManualExamEditorPage } from "./pages/ManualExamEditorPage";
 import { ParserPreviewPage } from "./pages/ParserPreviewPage";
+
+import {
+    configureAuthenticatedApi,
+} from "./services/api";
+
+import {
+    requireSupabase,
+} from "./services/supabase";
 
 configureAuthenticatedApi(async () => {
     const {
@@ -44,7 +51,9 @@ configureAuthenticatedApi(async () => {
     }
 
     if (!session?.access_token) {
-        throw new Error("Authentication required.");
+        throw new Error(
+            "Authentication required.",
+        );
     }
 
     return `Bearer ${session.access_token}`;
@@ -54,8 +63,62 @@ const parserPreviewEnabled =
     import.meta.env.DEV &&
     import.meta.env.VITE_PARSER_PREVIEW === "1";
 
+function ExamPreviewWorkspace() {
+    const { examId } = useParams<{
+        examId: string;
+    }>();
+
+    if (!examId) {
+        return <ExamPreviewPage />;
+    }
+
+    return (
+        <>
+            <div className="mx-auto max-w-5xl px-6 pt-6">
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
+
+                    <div>
+                        <p className="text-sm font-semibold text-[var(--color-text)]">
+                            Cần chỉnh sửa kết quả nhận diện?
+                        </p>
+
+                        <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                            Sửa nội dung, đáp án, tách hoặc
+                            gộp câu hỏi mà không cần chạy lại OCR.
+                        </p>
+                    </div>
+
+                    <Link
+                        to={`/exams/${encodeURIComponent(examId)}/edit`}
+                        className="inline-flex items-center gap-2 rounded-lg border border-[var(--color-primary)] px-4 py-2 text-sm font-semibold text-[var(--color-primary)] hover:bg-[var(--color-primary-light)]"
+                    >
+                        <svg
+                            className="h-4 w-4"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={1.8}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                        >
+                            <path d="M12 20h9" />
+                            <path d="m16.5 3.5 4 4L9 19l-5 1 1-5Z" />
+                        </svg>
+
+                        Chỉnh sửa câu hỏi
+                    </Link>
+                </div>
+            </div>
+
+            <ExamPreviewPage />
+        </>
+    );
+}
+
 function ApplicationRoutes() {
     const { user, loading } = useAuth();
+
     const location = useLocation();
 
     if (loading) {
@@ -101,11 +164,14 @@ function ApplicationRoutes() {
 
     return (
         <QuizProvider key={user.id}>
+
             <div className="min-h-screen bg-[var(--color-bg)] transition-colors duration-200">
+
                 <Header />
 
                 <main className="pt-16">
                     <Routes>
+
                         <Route
                             path="/"
                             element={<HomePage />}
@@ -145,13 +211,21 @@ function ApplicationRoutes() {
 
                         <Route
                             path="/exams/:examId"
-                            element={<ExamPreviewPage />}
+                            element={<ExamPreviewWorkspace />}
+                        />
+
+                        <Route
+                            path="/exams/:examId/edit"
+                            element={<ManualExamEditorPage />}
                         />
 
                         <Route
                             path="*"
                             element={
-                                <Navigate to="/" replace />
+                                <Navigate
+                                    to="/"
+                                    replace
+                                />
                             }
                         />
                     </Routes>
