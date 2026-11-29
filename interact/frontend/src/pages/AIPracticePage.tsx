@@ -8,7 +8,9 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import {
+    ApiHttpError,
     generateSyllabusQuestions,
+    getAttemptedExams,
     getSyllabi,
     uploadSyllabus,
     type SyllabusDocument,
@@ -21,6 +23,10 @@ import {
     type AiExamDraft,
 } from "../services/aiExam";
 
+import type {
+    AttemptedExam,
+} from "../services/attemptHistory";
+
 const fieldClassName =
     "mt-1 w-full rounded-lg border " +
     "border-[var(--color-border)] " +
@@ -30,7 +36,7 @@ const fieldClassName =
     "disabled:opacity-60";
 
 const cardClassName =
-    "rounded-xl border border-[var(--color-border)] " +
+    "min-w-0 rounded-xl border border-[var(--color-border)] " +
     "bg-[var(--color-surface)] p-5";
 
 const buttonClassName =
@@ -39,7 +45,27 @@ const buttonClassName =
     "hover:opacity-90 disabled:cursor-not-allowed " +
     "disabled:opacity-50";
 
+const secondaryButtonClassName =
+    "rounded-lg border border-[var(--color-border)] " +
+    "px-4 py-2.5 text-sm font-medium " +
+    "hover:bg-[var(--color-surface-hover)] " +
+    "disabled:opacity-50";
+
+const attemptDate = new Intl.DateTimeFormat(
+    "vi-VN",
+    {
+        dateStyle: "short",
+        timeStyle: "short",
+    },
+);
+
 type Difficulty = "easy" | "medium" | "hard";
+
+type HistoryState =
+    | { status: "idle" }
+    | { status: "loading" }
+    | { status: "ready"; exams: AttemptedExam[] }
+    | { status: "error"; message: string };
 
 function getErrorMessage(
     error: unknown,
@@ -110,7 +136,27 @@ export function AIPracticePage() {
     const [saveError, setSaveError] =
         useState<string | null>(null);
 
-    const operationRef = useRef(false);
+    // Adaptive RAG configuration.
+
+    const [useHistory, setUseHistory] =
+        useState(false);
+
+    const [history, setHistory] =
+        useState<HistoryState>({
+            status: "idle",
+        });
+
+    const [examId, setExamId] =
+        useState("");
+
+    const [draftLearningExam, setDraftLearningExam] =
+        useState<string | null>(null);
+
+    const operationRef =
+        useRef(false);
+
+    const historyRequestRef =
+        useRef<AbortController | null>(null);
 
     const fileInputRef =
         useRef<HTMLInputElement>(null);
@@ -124,10 +170,25 @@ export function AIPracticePage() {
                 document.document_id === selectedId,
         );
 
+    const selectedExam =
+        history.status === "ready"
+            ? history.exams.find(
+                (exam) => exam.id === examId,
+            )
+            : undefined;
+
     const validCount =
         Number.isInteger(questionCount) &&
         questionCount >= 1 &&
         questionCount <= 10;
+
+    const canGenerate =
+        !busy &&
+        !loadingSyllabi &&
+        Boolean(selectedSyllabus) &&
+        Boolean(topic.trim()) &&
+        validCount &&
+        (!useHistory || Boolean(selectedExam));
 
     useEffect(() => {
         let active = true;
@@ -168,18 +229,101 @@ export function AIPracticePage() {
         };
     }, [refreshKey]);
 
+    useEffect(() => {
+        return () => {
+            historyRequestRef.current?.abort();
+        };
+    }, []);
+
     const retrySyllabi = () => {
         setLoadingSyllabi(true);
         setSyllabusError(null);
-        setRefreshKey((value) => value + 1);
+
+        setRefreshKey(
+            (value) => value + 1,
+        );
     };
 
     const clearGeneratedExam = () => {
         setDraft(null);
+        setDraftLearningExam(null);
         setGenerationError(null);
         setGenerationMessage(null);
         setSaveError(null);
     };
+
+    async function reloadHistory() {
+        historyRequestRef.current?.abort();
+
+        const controller =
+            new AbortController();
+
+        historyRequestRef.current =
+            controller;
+
+        setHistory({
+            status: "loading",
+        });
+
+        try {
+            const exams =
+                await getAttemptedExams(
+                    controller.signal,
+                );
+
+            if (controller.signal.aborted) {
+                return;
+            }
+
+            setHistory({
+                status: "ready",
+                exams,
+            });
+
+            setExamId((current) =>
+                exams.some(
+                    (exam) => exam.id === current,
+                )
+                    ? current
+                    : "",
+            );
+        } catch (error) {
+            if (controller.signal.aborted) {
+                return;
+            }
+
+            setHistory({
+                status: "error",
+
+                message: getErrorMessage(
+                    error,
+                    "Không thể tải lịch sử làm bài.",
+                ),
+            });
+
+            setExamId("");
+        }
+    }
+
+    function toggleHistory(
+        enabled: boolean,
+    ) {
+        setUseHistory(enabled);
+        setGenerationError(null);
+
+        if (enabled) {
+            void reloadHistory();
+            return;
+        }
+
+        historyRequestRef.current?.abort();
+
+        setHistory({
+            status: "idle",
+        });
+
+        setExamId("");
+    }
 
     async function handleUpload(
         event: FormEvent<HTMLFormElement>,
@@ -211,15 +355,18 @@ export function AIPracticePage() {
         setSyllabusError(null);
 
         try {
-            const uploaded = await uploadSyllabus(
-                file,
-                title.trim(),
-                subject.trim() || undefined,
-            );
+            const uploaded =
+                await uploadSyllabus(
+                    file,
+                    title.trim(),
+                    subject.trim() || undefined,
+                );
 
             clearGeneratedExam();
 
-            setSelectedId(uploaded.document_id);
+            setSelectedId(
+                uploaded.document_id,
+            );
 
             setUploadMessage(
                 `Đã tải đề cương lên (${uploaded.chunk_count} đoạn).`,
@@ -254,10 +401,8 @@ export function AIPracticePage() {
 
         if (
             operationRef.current ||
-            loadingSyllabi ||
-            !selectedSyllabus ||
-            !topic.trim() ||
-            !validCount
+            !canGenerate ||
+            !selectedSyllabus
         ) {
             return;
         }
@@ -265,11 +410,14 @@ export function AIPracticePage() {
         if (
             draft &&
             !window.confirm(
-                "Tạo bộ câu hỏi mới sẽ thay thế bộ câu hỏi chưa lưu hiện tại. Bạn có muốn tiếp tục không?",
+                "Tạo bộ câu hỏi mới sẽ thay thế bộ câu hỏi chưa lưu. Bạn có muốn tiếp tục không?",
             )
         ) {
             return;
         }
+
+        const learningExam =
+            useHistory ? selectedExam : undefined;
 
         operationRef.current = true;
 
@@ -285,14 +433,25 @@ export function AIPracticePage() {
                     selectedSyllabus.document_id,
                     {
                         topic: topic.trim(),
-                        question_count: questionCount,
+
+                        question_count:
+                        questionCount,
+
                         difficulty,
+
                         language: "vi",
+
+                        ...(learningExam
+                            ? {
+                                exam_id: learningExam.id,
+                            }
+                            : {}),
                     },
                 );
 
             if (
-                generated.status === "insufficient_context"
+                generated.status ===
+                "insufficient_context"
             ) {
                 setGenerationMessage(
                     generated.message ||
@@ -302,20 +461,49 @@ export function AIPracticePage() {
                 return;
             }
 
-            const prepared = createAiExamDraft(
-                generated,
-                selectedSyllabus,
-                ownerId,
-            );
+            // Keep the same Exam Bundle contract used
+            // by the unified quiz and statistics engine.
+
+            const prepared =
+                createAiExamDraft(
+                    generated,
+                    selectedSyllabus,
+                    ownerId,
+                );
+
+            // Generation can now use Gemini or OpenRouter.
+            // Do not incorrectly label every AI exam as Gemini.
+
+            prepared.exam.author =
+                "AI";
 
             setDraft(prepared);
-        } catch (error) {
-            setGenerationError(
-                getErrorMessage(
-                    error,
-                    "Không thể tạo câu hỏi lúc này.",
-                ),
+
+            setDraftLearningExam(
+                learningExam?.title ?? null,
             );
+        } catch (error) {
+            if (
+                error instanceof ApiHttpError &&
+                error.status === 404 &&
+                learningExam
+            ) {
+                setGenerationError(
+                    "Không tìm thấy đề được chọn hoặc đề cương. " +
+                    "Hãy tải lại danh sách trước khi thử lại.",
+                );
+
+                setExamId("");
+
+                void reloadHistory();
+            } else {
+                setGenerationError(
+                    getErrorMessage(
+                        error,
+                        "Không thể tạo câu hỏi lúc này.",
+                    ),
+                );
+            }
         } finally {
             operationRef.current = false;
             setGenerating(false);
@@ -369,8 +557,8 @@ export function AIPracticePage() {
 
                 <p className="mt-2 text-[var(--color-text-secondary)]">
                     Tạo đề luyện tập từ tài liệu học tập
-                    và sử dụng chung hệ thống làm bài
-                    của QuizPDF.
+                    và cá nhân hóa câu hỏi dựa trên
+                    lịch sử làm bài của bạn.
                 </p>
             </header>
 
@@ -396,6 +584,7 @@ export function AIPracticePage() {
                         </p>
                     ) : syllabusError ? (
                         <div className="mt-3 space-y-3">
+
                             <p
                                 role="alert"
                                 className="text-sm text-[var(--color-danger)]"
@@ -419,6 +608,7 @@ export function AIPracticePage() {
                         </p>
                     ) : (
                         <label className="mt-4 block text-sm font-medium">
+
                             Chọn đề cương
 
                             <select
@@ -468,7 +658,7 @@ export function AIPracticePage() {
 
                         <fieldset
                             disabled={busy}
-                            className="space-y-3"
+                            className="min-w-0 space-y-3"
                         >
                             <label
                                 className="block text-sm font-medium"
@@ -588,10 +778,11 @@ export function AIPracticePage() {
                     <form
                         className="mt-4 space-y-4"
                         onSubmit={handleGenerate}
+                        aria-busy={generating}
                     >
                         <fieldset
                             disabled={busy}
-                            className="space-y-4"
+                            className="min-w-0 space-y-4"
                         >
                             <label
                                 className="block text-sm font-medium"
@@ -615,6 +806,7 @@ export function AIPracticePage() {
                             </label>
 
                             <div className="grid gap-3 sm:grid-cols-2">
+
                                 <label
                                     className="block text-sm font-medium"
                                     htmlFor="practice-count"
@@ -671,22 +863,179 @@ export function AIPracticePage() {
                                 </label>
                             </div>
 
+                            {/* Adaptive RAG */}
+
+                            <div className="space-y-3 rounded-xl border border-[var(--color-border)] p-4">
+
+                                <label className="flex items-start gap-3 text-sm font-semibold">
+
+                                    <input
+                                        type="checkbox"
+                                        className="mt-0.5 accent-[var(--color-primary)]"
+                                        checked={useHistory}
+                                        onChange={(event) =>
+                                            toggleHistory(
+                                                event.target.checked,
+                                            )
+                                        }
+                                    />
+
+                                    Cá nhân hóa dựa trên lịch sử làm bài
+                                </label>
+
+                                {useHistory && (
+                                    <div className="space-y-3">
+
+                                        <p className="text-sm text-[var(--color-text-secondary)]">
+                                            AI sử dụng một mẫu kết quả
+                                            làm bài trước đây để tạo
+                                            câu hỏi tập trung vào
+                                            kiến thức cần cải thiện.
+                                            Hãy chọn đề thi và đề cương
+                                            cùng môn học.
+                                        </p>
+
+                                        <p className="text-xs text-[var(--color-text-muted)]">
+                                            Khi bật tính năng này,
+                                            nội dung câu hỏi và một phần
+                                            lịch sử trả lời sẽ được gửi
+                                            đến nhà cung cấp AI
+                                            đang được cấu hình.
+                                        </p>
+
+                                        {history.status === "loading" && (
+                                            <p
+                                                role="status"
+                                                className="text-sm"
+                                            >
+                                                Đang tải lịch sử làm bài…
+                                            </p>
+                                        )}
+
+                                        {history.status === "error" && (
+                                            <div className="space-y-2">
+
+                                                <p
+                                                    role="alert"
+                                                    className="text-sm text-[var(--color-danger)]"
+                                                >
+                                                    {history.message}
+                                                </p>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        void reloadHistory();
+                                                    }}
+                                                    className="text-sm font-medium text-[var(--color-primary)] underline"
+                                                >
+                                                    Tải lại lịch sử
+                                                </button>
+
+                                                <p className="text-xs text-[var(--color-text-secondary)]">
+                                                    Bạn có thể tắt cá nhân hóa
+                                                    để tiếp tục với đề cương.
+                                                </p>
+                                            </div>
+                                        )}
+
+                                        {history.status === "ready" &&
+                                            history.exams.length === 0 && (
+                                                <p
+                                                    role="status"
+                                                    className="text-sm"
+                                                >
+                                                    Bạn chưa có lịch sử làm bài
+                                                    được lưu trên máy chủ.
+                                                    Hãy làm một bài kiểm tra
+                                                    hoặc tắt cá nhân hóa.
+                                                </p>
+                                            )}
+
+                                        {history.status === "ready" &&
+                                            history.exams.length > 0 && (
+                                                <label className="block text-sm font-medium">
+
+                                                    Chọn đề thi đã luyện tập
+
+                                                    <select
+                                                        className={fieldClassName}
+                                                        value={examId}
+                                                        required
+                                                        onChange={(event) => {
+                                                            setExamId(
+                                                                event.target.value,
+                                                            );
+
+                                                            setGenerationError(null);
+                                                        }}
+                                                    >
+                                                        <option value="">
+                                                            Chọn một đề thi
+                                                        </option>
+
+                                                        {history.exams.map(
+                                                            (exam) => (
+                                                                <option
+                                                                    key={exam.id}
+                                                                    value={exam.id}
+                                                                >
+                                                                    {exam.title}
+                                                                    {" · "}
+                                                                    {exam.attemptCount} lượt
+                                                                    {" · "}
+                                                                    {exam.latestScore}%
+                                                                    {" · "}
+                                                                    {attemptDate.format(
+                                                                        exam.latestCompletedAt,
+                                                                    )}
+                                                                </option>
+                                                            ),
+                                                        )}
+                                                    </select>
+                                                </label>
+                                            )}
+
+                                        {selectedExam && (
+                                            <div className="grid gap-2 rounded-lg bg-[var(--color-bg-secondary)] p-3 sm:grid-cols-2">
+
+                                                <div>
+                                                    <p className="text-xs text-[var(--color-text-muted)]">
+                                                        Số lượt làm bài
+                                                    </p>
+
+                                                    <p className="mt-1 text-xl font-semibold">
+                                                        {selectedExam.attemptCount}
+                                                    </p>
+                                                </div>
+
+                                                <div>
+                                                    <p className="text-xs text-[var(--color-text-muted)]">
+                                                        Điểm gần nhất
+                                                    </p>
+
+                                                    <p className="mt-1 text-xl font-semibold text-[var(--color-primary)]">
+                                                        {selectedExam.latestScore}%
+                                                    </p>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+
                             <button
                                 type="submit"
-                                disabled={
-                                    busy ||
-                                    loadingSyllabi ||
-                                    !selectedSyllabus ||
-                                    !topic.trim() ||
-                                    !validCount
-                                }
+                                disabled={!canGenerate}
                                 className={buttonClassName}
                             >
                                 {generating
                                     ? "AI đang tạo câu hỏi…"
                                     : draft
                                         ? "Tạo bộ câu hỏi mới"
-                                        : "Tạo câu hỏi"}
+                                        : useHistory
+                                            ? "Tạo câu hỏi cá nhân hóa"
+                                            : "Tạo câu hỏi"}
                             </button>
                         </fieldset>
 
@@ -715,10 +1064,13 @@ export function AIPracticePage() {
                             className="mt-5 rounded-lg border border-[var(--color-border)] p-4"
                         >
                             <div className="flex items-center gap-3">
-                                <span className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--color-primary)] border-t-transparent" />
+
+                                <span className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-[var(--color-primary)] border-t-transparent" />
 
                                 <span className="text-sm font-medium">
-                                    Đang truy xuất tài liệu và sinh câu hỏi…
+                                    {useHistory
+                                        ? "Đang truy xuất tài liệu, phân tích lịch sử và sinh câu hỏi…"
+                                        : "Đang truy xuất tài liệu và sinh câu hỏi…"}
                                 </span>
                             </div>
                         </div>
@@ -726,18 +1078,29 @@ export function AIPracticePage() {
                 </section>
             </div>
 
+            {/* Unified Quiz Session */}
+
             {draft && (
                 <section
                     className={`${cardClassName} mt-7`}
                     aria-labelledby="generated-exam-heading"
                 >
-                    <p className="text-xs font-semibold uppercase tracking-widest text-[var(--color-primary)]">
-                        Đề luyện tập đã sẵn sàng
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+
+                        <p className="text-xs font-semibold uppercase tracking-widest text-[var(--color-primary)]">
+                            Đề luyện tập đã sẵn sàng
+                        </p>
+
+                        {draftLearningExam && (
+                            <span className="rounded-full border border-[var(--color-primary)] px-2.5 py-0.5 text-xs font-medium text-[var(--color-primary)]">
+                                Adaptive RAG
+                            </span>
+                        )}
+                    </div>
 
                     <h2
                         id="generated-exam-heading"
-                        className="mt-2 text-xl font-semibold"
+                        className="mt-2 text-xl font-semibold [overflow-wrap:anywhere]"
                     >
                         {draft.exam.name}
                     </h2>
@@ -748,7 +1111,8 @@ export function AIPracticePage() {
                         {draft.exam.subject}
                     </p>
 
-                    <div className="mt-4 space-y-2 rounded-lg border border-[var(--color-border)] p-4 text-sm">
+                    <div className="mt-4 space-y-2 rounded-lg border border-[var(--color-border)] p-4 text-sm [overflow-wrap:anywhere]">
+
                         <p>
                             <strong>Đề cương: </strong>
                             {draft.exam.extra.rag_v1.document_title}
@@ -759,17 +1123,27 @@ export function AIPracticePage() {
                             {draft.exam.extra.rag_v1.topic}
                         </p>
 
+                        {draftLearningExam && (
+                            <p>
+                                <strong>
+                                    Đề dùng để cá nhân hóa:{" "}
+                                </strong>
+
+                                {draftLearningExam}
+                            </p>
+                        )}
+
                         <p className="text-[var(--color-text-secondary)]">
-                            Đáp án và giải thích sẽ được
-                            hiển thị theo chế độ làm bài
-                            mà bạn lựa chọn.
+                            Đáp án, giải thích và nguồn
+                            tham chiếu được hiển thị
+                            theo chế độ làm bài bạn chọn.
                         </p>
                     </div>
 
                     <p className="mt-4 text-xs text-[var(--color-text-muted)]">
-                        Bộ đề sẽ được lưu vào thư viện.
+                        Bộ đề được lưu vào thư viện.
                         Bạn có thể bật hoặc tắt lưu tiến trình
-                        học tập trong bước thiết lập tiếp theo.
+                        học tập ở bước thiết lập tiếp theo.
                     </p>
 
                     {saveError && (
@@ -782,6 +1156,7 @@ export function AIPracticePage() {
                     )}
 
                     <div className="mt-5 flex flex-wrap gap-3">
+
                         <button
                             type="button"
                             disabled={busy}
@@ -809,7 +1184,7 @@ export function AIPracticePage() {
                                     clearGeneratedExam();
                                 }
                             }}
-                            className="rounded-lg border border-[var(--color-border)] px-4 py-2.5 text-sm font-medium hover:bg-[var(--color-surface-hover)] disabled:opacity-50"
+                            className={secondaryButtonClassName}
                         >
                             Bỏ bộ đề
                         </button>

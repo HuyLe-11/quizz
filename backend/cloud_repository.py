@@ -1388,14 +1388,23 @@ class CloudRepository:
             "completed_at": attempt["completed_at"],
         }
 
-    def list_attempts(self) -> list[dict[str, Any]]:
+    def list_attempts(
+        self, *, exam_id: str | None = None, limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        params = {"select": "*,exams(name)", "order": "completed_at.desc"}
+        if exam_id is not None:
+            params.update({
+                "exam_id": f"eq.{exam_id}",
+                "owner_id": f"eq.{self.user_id}",
+                "select": "exam_id,owner_id,answers,question_results,completed_at",
+                "order": "completed_at.desc,id.desc",
+            })
+        if limit is not None:
+            params["limit"] = str(limit)
         result = self._request(
             "GET",
             "/rest/v1/quiz_attempts",
-            params={
-                "select": "*,exams(name)",
-                "order": "completed_at.desc",
-            },
+            params=params,
         )
 
         if not isinstance(result, list):
@@ -1406,6 +1415,11 @@ class CloudRepository:
         attempts = []
 
         for item in result:
+            if exam_id is not None:
+                if (isinstance(item, dict) and item.get("exam_id") == exam_id
+                        and item.get("owner_id") == self.user_id):
+                    attempts.append(item)
+                continue
             exam = item.pop("exams", None) or {}
             item["exam_title"] = exam.get(
                 "name",

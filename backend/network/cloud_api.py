@@ -68,6 +68,7 @@ try:
     )
     from backend.rag.question_generation import (
         MAX_TOP_K as MAX_QUESTION_TOP_K,
+        LearningExamNotFound,
         QuestionGenerationService,
         QuestionOutputError,
     )
@@ -118,6 +119,7 @@ except ModuleNotFoundError as exc:
     )
     from rag.question_generation import (
         MAX_TOP_K as MAX_QUESTION_TOP_K,
+        LearningExamNotFound,
         QuestionGenerationService,
         QuestionOutputError,
     )
@@ -147,6 +149,7 @@ class SyllabusQuestionGenerationPayload(BaseModel):
     difficulty: str = Field(default="medium", pattern="^(easy|medium|hard)$")
     language: str = Field(default="Vietnamese", min_length=1, max_length=40)
     top_k: int = Field(default=8, ge=1, le=MAX_QUESTION_TOP_K)
+    exam_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
 
 
 class AttemptPayload(BaseModel):
@@ -1011,6 +1014,7 @@ def _generate_syllabus_questions_sync(
                 difficulty=payload.difficulty,
                 language=payload.language.strip(),
                 top_k=payload.top_k,
+                exam_id=payload.exam_id,
             )
         finally:
             service.close()
@@ -1028,6 +1032,8 @@ async def generate_syllabus_questions(
         result = await run_in_threadpool(
             _generate_syllabus_questions_sync, identity, document_id, payload
         )
+    except LearningExamNotFound as exc:
+        raise HTTPException(status_code=404, detail="Exam not found.") from exc
     except GeminiAPIError as exc:
         if exc.status_code == 429:
             raise HTTPException(

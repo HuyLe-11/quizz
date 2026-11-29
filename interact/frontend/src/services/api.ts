@@ -14,6 +14,7 @@ import type {
     UploadResponse,
     UploadJob,
 } from "../types/types";
+import { summarizeAttemptedExams, type AttemptSummaryRow } from "./attemptHistory";
 
 const configuredApiOrigin =
     import.meta.env.VITE_API_BASE_URL?.trim();
@@ -33,6 +34,15 @@ const UPLOAD_TIMEOUT_MS = 120_000;
 const SYLLABUS_TIMEOUT_MS = 600_000;
 const POLLING_INTERVAL_MS = 2_000;
 const MAX_POLLING_TIME_MS = 600_000;
+
+export class ApiHttpError extends Error {
+    readonly status: number;
+
+    constructor(status: number, message: string) {
+        super(message);
+        this.status = status;
+    }
+}
 
 export interface SyllabusDocument {
     document_id: string;
@@ -209,7 +219,7 @@ async function fetchApi<T>(
         });
 
         if (!response.ok) {
-            throw new Error(errorMessage(
+            throw new ApiHttpError(response.status, errorMessage(
                 payload,
                 `HTTP ${response.status}`,
             ));
@@ -327,6 +337,11 @@ export async function getProcessedExams(): Promise<
 
 // Authenticated syllabus RAG endpoints.
 
+export async function getAttemptedExams(signal?: AbortSignal) {
+    const attempts = await fetchApi<AttemptSummaryRow[]>("/attempts", { signal, cache: "no-store" });
+    return summarizeAttemptedExams(attempts);
+}
+
 export async function getSyllabi(): Promise<SyllabusDocument[]> {
     return fetchApi<SyllabusDocument[]>("/syllabi");
 }
@@ -358,6 +373,7 @@ export async function generateSyllabusQuestions(
         difficulty: "easy" | "medium" | "hard";
         language: string;
         top_k?: number;
+        exam_id?: string;
     },
 ): Promise<SyllabusQuestionGenerationResult> {
     return fetchApi<SyllabusQuestionGenerationResult>(

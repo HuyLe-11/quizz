@@ -7,11 +7,15 @@ import math
 import os
 import random
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from .gemini_service import GeminiService
+from .llm_service import LLMService, LLMConfigurationError, TextGenerator
+from .learning_context import ATTEMPT_LIMIT, build_learning_context
 from .question_prompts import (
+    ADAPTIVE_INSTRUCTION,
     SYSTEM_INSTRUCTION,
     VERIFIER_SYSTEM_INSTRUCTION,
     blueprint_requirements,
@@ -26,6 +30,7 @@ MAX_CONTEXT_CHARACTERS = 16_000
 MAX_OUTPUT_CHARACTERS = 40_000
 MAX_TOPIC_CHARACTERS = 300
 MAX_LANGUAGE_CHARACTERS = 40
+MAX_GENERATION_PROMPT_BYTES = 80_000
 VERIFY_ENV = "QUIZPDF_VERIFY_QUESTIONS"
 SHUFFLE_ENV = "QUIZPDF_SHUFFLE_ANSWERS"
 
@@ -38,7 +43,19 @@ class QuestionOutputError(QuestionGenerationError, ValueError):
     """Raised when model output is malformed or violates the contract."""
 
 
+class LearningExamNotFound(QuestionGenerationError):
+    """The selected exam is missing or unavailable to this user."""
+
+
 class QuestionRepository(Protocol):
+    user_id: str
+
+    def get_exam_record(self, exam_id: str) -> dict[str, Any] | None: ...
+
+    def list_attempts(
+        self, *, exam_id: str | None = None, limit: int | None = None,
+    ) -> list[dict[str, Any]]: ...
+
     def get_syllabus_document(self, document_id: str) -> dict[str, Any] | None: ...
 
     def match_syllabus_chunks(
@@ -144,13 +161,13 @@ def _parse_json_response(text: str) -> dict[str, Any]:
         # Tolerate a single conventional code fence, but not arbitrary prose.
         fenced = re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", text, re.I | re.S)
         if fenced is None:
-            raise QuestionOutputError("Gemini returned invalid question JSON.") from exc
+            raise QuestionOutputError("LLM returned invalid question JSON.") from exc
         try:
             value = json.loads(fenced.group(1))
         except ValueError as nested:
-            raise QuestionOutputError("Gemini returned invalid question JSON.") from nested
+            raise QuestionOutputError("LLM returned invalid question JSON.") from nested
     if not isinstance(value, dict):
-        raise QuestionOutputError("Gemini question response must be a JSON object.")
+        raise QuestionOutputError("LLM question response must be a JSON object.")
     return value
 
 
@@ -164,7 +181,7 @@ def validate_question_output(
 ) -> tuple[tuple[GeneratedQuestion, ...], str | None]:
     """Validate shape and ensure every citation maps to retrieved provenance."""
     if not isinstance(text, str) or len(text) > MAX_OUTPUT_CHARACTERS:
-        raise QuestionOutputError("Gemini question response exceeds the allowed size.")
+        raise QuestionOutputError("LLM question response exceeds the allowed size.")
     payload = _parse_json_response(text)
     status = payload.get("status")
     if status == "insufficient_context":
@@ -187,11 +204,11 @@ def validate_question_output(
             )
         return (), message
     if status != "ok":
-        raise QuestionOutputError("Gemini returned an unsupported question status.")
+        raise QuestionOutputError("LLM returned an unsupported question status.")
 
     raw_questions = payload.get("questions")
     if not isinstance(raw_questions, list) or len(raw_questions) != requested_count:
-        raise QuestionOutputError("Gemini returned an unexpected number of questions.")
+        raise QuestionOutputError("LLM returned an unexpected number of questions.")
 
     source_map: dict[str, set[int]] = {}
     for chunk in retrieved_chunks:
@@ -210,7 +227,7 @@ def validate_question_output(
         question = _clean_string(raw.get("question"), "question", maximum=2000)
         normalized = " ".join(question.casefold().split())
         if normalized in seen_questions:
-            raise QuestionOutputError("Gemini returned duplicate questions.")
+            raise QuestionOutputError("LLM returned duplicate questions.")
         seen_questions.add(normalized)
 
         options = raw.get("options")
@@ -367,7 +384,7 @@ def shuffle_question_answers(
 
 
 def _verify_questions(
-    gemini: GeminiService,
+    generator: TextGenerator,
     questions: tuple[GeneratedQuestion, ...],
     *, title: str, topic: str, difficulty: str, language: str,
     question_blueprint: list[dict[str, Any]], chunks: list[dict[str, Any]],
@@ -384,7 +401,7 @@ def _verify_questions(
         ],
     )
     # Keep provider exceptions (especially 429) intact for existing API mapping.
-    verified_text = gemini.generate_text(prompt, system_instruction=VERIFIER_SYSTEM_INSTRUCTION)
+    verified_text = generator.generate_text(prompt, system_instruction=VERIFIER_SYSTEM_INSTRUCTION)
     try:
         verified, _ = validate_question_output(
             verified_text, requested_count=len(questions), difficulty=difficulty,
@@ -431,6 +448,7 @@ class QuestionGenerationService:
         difficulty: str = "medium",
         language: str = "Vietnamese",
         top_k: int = DEFAULT_TOP_K,
+        exam_id: str | None = None,
     ) -> QuestionGenerationResult | None:
         topic = topic.strip() if isinstance(topic, str) else ""
         language = language.strip() if isinstance(language, str) else ""
@@ -449,6 +467,14 @@ class QuestionGenerationService:
         document = repository.get_syllabus_document(document_id)
         if document is None:
             return None
+        exam = None
+        if exam_id is not None:
+            if not isinstance(exam_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", exam_id):
+                raise ValueError("Invalid exam_id.")
+            exam = repository.get_exam_record(exam_id)
+            if (exam is None or exam.get("id") != exam_id
+                    or exam.get("owner_id") != repository.user_id):
+                raise LearningExamNotFound("Exam not found.")
         gemini = self._gemini or GeminiService()
         self._gemini = gemini
         verify_enabled = _env_flag(VERIFY_ENV, self._verify_questions)
@@ -473,26 +499,49 @@ class QuestionGenerationService:
             )
 
         question_blueprint = build_question_blueprint(question_count, difficulty)
-        prompt = build_generation_prompt(
-            title=title, topic=topic, question_count=question_count,
-            difficulty=difficulty, language=language,
-            question_blueprint=question_blueprint, chunks=chunks,
-        )
-        generated_text = gemini.generate_text(
-            prompt, system_instruction=SYSTEM_INSTRUCTION
-        )
-        questions, message = validate_question_output(
-            generated_text,
-            requested_count=question_count,
-            difficulty=difficulty,
-            retrieved_chunks=chunks,
-            language=language,
-        )
-        if questions and verify_enabled:
-            questions = _verify_questions(
-                gemini, questions, title=title, topic=topic, difficulty=difficulty,
-                language=language, question_blueprint=question_blueprint, chunks=chunks,
+        history = []
+        if exam_id is not None and exam is not None:
+            history = build_learning_context(
+                exam, repository.list_attempts(exam_id=exam_id, limit=ATTEMPT_LIMIT),
+                exam_id=exam_id, owner_id=repository.user_id,
             )
+        while True:
+            instruction = SYSTEM_INSTRUCTION + (ADAPTIVE_INSTRUCTION if history else "")
+            prompt = build_generation_prompt(
+                title=title, topic=topic, question_count=question_count,
+                difficulty=difficulty, language=language,
+                question_blueprint=question_blueprint, chunks=chunks,
+                learning_history=history,
+            )
+            if len(instruction.encode("utf-8")) + len(prompt.encode("utf-8")) <= MAX_GENERATION_PROMPT_BYTES:
+                break
+            if history:
+                history.pop()
+            elif len(chunks) > 1:
+                chunks.pop()
+            else:
+                raise QuestionOutputError("Syllabus generation context exceeds the prompt budget.")
+        provider = os.getenv("QUIZPDF_LLM_PROVIDER", "gemini").strip().casefold()
+        if provider not in {"gemini", "openai_compatible", "openrouter"}:
+            raise LLMConfigurationError("Invalid QUIZPDF_LLM_PROVIDER.")
+        # The separate text client is created only after owner-scoped retrieval.
+        # Both generation and optional verification use the selected provider.
+        with (nullcontext(gemini) if provider == "gemini" else LLMService()) as generator:
+            generated_text = generator.generate_text(
+                prompt, system_instruction=instruction
+            )
+            questions, message = validate_question_output(
+                generated_text,
+                requested_count=question_count,
+                difficulty=difficulty,
+                retrieved_chunks=chunks,
+                language=language,
+            )
+            if questions and verify_enabled:
+                questions = _verify_questions(
+                    generator, questions, title=title, topic=topic, difficulty=difficulty,
+                    language=language, question_blueprint=question_blueprint, chunks=chunks,
+                )
         if questions and shuffle_enabled:
             questions = shuffle_question_answers(questions)
         return QuestionGenerationResult(
