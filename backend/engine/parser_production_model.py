@@ -7,7 +7,11 @@ import json
 import logging
 import re
 import unicodedata
+
+from collections import Counter
 from copy import deepcopy
+
+import pymupdf
 
 from .parser_content_blocks import tokenize_content
 from .parser_field_alignment import expected_fields, sha
@@ -18,7 +22,7 @@ from .parser_text_statements import build_text_statement_report
 from .parser_unified_model import build_unified_model
 from .parser_display_fidelity import formula_review, optional_corrections
 from .parser_unified_statements import build_unified_statement_report
-from .pdf_passage_layout import restore_passage_layout
+from .pdf_layout import pdf_lines
 
 
 logger = logging.getLogger("quizpdf")
@@ -37,6 +41,259 @@ MEDIA = re.compile(
     r"<img\b|!\[[^\]]*\]\(",
     re.I,
 )
+
+_PROTECTED = re.compile(
+    r"```|~~~|`|\$|\\[\[(]|<[^>]+>|!\["
+)
+
+_FOOTER = re.compile(
+    r"(?im)^[ \t]*[-–—•]?[ \t]*"
+    r"Thí sinh không được sử dụng tài liệu"
+    r"[.;]?[ \t]*\n"
+    r"[ \t]*[-–—•]?[ \t]*"
+    r"Giám thị không giải thích gì thêm"
+    r"[.;]?[ \t]*(?=\n|$)"
+)
+
+
+def _key_positions(text):
+    """Build a normalized matching key without modifying source text."""
+
+    chars = []
+    positions = []
+
+    for index, char in enumerate(text):
+        for value in unicodedata.normalize(
+            "NFKD",
+            char.casefold(),
+        ):
+            if value.isalnum():
+                chars.append(value)
+                positions.append(index)
+
+    return "".join(chars), positions
+
+
+def _restore_passage_layout(pdf, questions):
+    """Restore paragraph breaks using verified PDF indentation."""
+
+    passages = {
+        q["shared_passage"]
+        for q in questions
+        if q.get("shared_passage")
+        and not _PROTECTED.search(q["shared_passage"])
+    }
+
+    if not passages or not pdf.startswith(b"%PDF-"):
+        return {}
+
+    anchors = set()
+
+    try:
+        with pymupdf.open(
+            stream=pdf,
+            filetype="pdf",
+        ) as document:
+
+            for page in document:
+                if page.rotation:
+                    continue
+
+                lines = pdf_lines(page)
+
+                left = Counter(
+                    round(row["bbox"][0])
+                    for row in lines
+                    if (
+                        row["bbox"][2] - row["bbox"][0]
+                        > page.rect.width * 0.55
+                    )
+                )
+
+                if not left:
+                    continue
+
+                baseline = min(left)
+
+                if sum(
+                    count
+                    for x, count in left.items()
+                    if abs(x - baseline) <= 2
+                ) < 3:
+                    continue
+
+                for row in lines:
+                    x0, y0, x1, _ = row["bbox"]
+
+                    if (
+                        8 <= x0 - baseline <= 55
+                        and page.rect.height * 0.04
+                        < y0
+                        < page.rect.height * 0.95
+                        and x1 - x0 > page.rect.width * 0.35
+                    ):
+                        key, _ = _key_positions(row["text"])
+
+                        if len(key) >= 32:
+                            anchors.add(key[:32])
+
+    except (RuntimeError, ValueError, TypeError):
+        return {}
+
+    result = {}
+
+    for passage in passages:
+        key, positions = _key_positions(passage)
+
+        offsets = set()
+
+        for anchor in anchors:
+            position = key.find(anchor)
+
+            if (
+                position <= 0
+                or key.find(anchor, position + 1) != -1
+            ):
+                continue
+
+            offset = positions[position]
+
+            if (
+                offset > 0
+                and passage[offset - 1].isspace()
+            ):
+                offsets.add(offset)
+
+        formatted = passage
+
+        for offset in sorted(offsets, reverse=True):
+            formatted = (
+                formatted[:offset].rstrip()
+                + "\n\n"
+                + formatted[offset:]
+            )
+
+        result[passage] = formatted
+
+    return result
+
+
+def _trim_footer(text):
+    """Remove a verified administrative exam suffix.
+
+    Do not remove arbitrary HTML tables or legitimate answer content.
+    """
+
+    if "```" in text or "~~~" in text:
+        return text
+
+    match = _FOOTER.search(text)
+
+    if (
+        not match
+        or not text[:match.start()].strip()
+    ):
+        return text
+
+    tail = text[match.end():].strip()
+
+    tail = re.sub(
+        r"(?im)^[ \t]*[-–—•]?[ \t]*"
+        r"Biên tập:[^\n]*(?:\n|$)",
+        "",
+        tail,
+    ).strip()
+
+    if tail and not re.match(
+        r"(?is)^"
+        r"(?:\[Bảng phức tạp: xem PDF gốc\]\s*)?"
+        r"(?:<table\b[^>]*>\s*"
+        r"<tr\b[^>]*>\s*"
+        r"<t[dh]\b[^>]*>\s*)?"
+        r"(?:ĐÁP ÁN(?:\s+THAM KHẢO)?|ANSWER KEY)\b",
+        tail,
+    ):
+        return text
+
+    return text[:match.start()].rstrip()
+
+
+def _trim_last_option(questions):
+    """Clean only the final option of the final question."""
+
+    if not questions:
+        return
+
+    options = questions[-1].get("mcp_options") or []
+
+    if not options:
+        return
+
+    blocks = options[-1].get("content") or []
+
+    if not blocks or any(
+        block.get("type") not in {"text", "latex"}
+        for block in blocks
+    ):
+        return
+
+    text = "\n".join(
+        block["value"]
+        for block in blocks
+    )
+
+    clean = _trim_footer(text)
+
+    if clean == text:
+        return
+
+    remaining = len(clean)
+
+    result = []
+
+    for block in blocks:
+        if remaining <= 0:
+            break
+
+        value = block["value"]
+
+        result.append({
+            **block,
+            "value": value[:remaining],
+        })
+
+        remaining -= len(value) + 1
+
+    options[-1]["content"] = result
+
+
+def _clean_saved_option(item, question, exam):
+    """Apply the same safe cleanup when reading an existing exam."""
+
+    questions = exam.get("questions") or []
+    options = item.get("options") or []
+
+    if (
+        not questions
+        or not options
+        or not question.get("id")
+        or questions[-1].get("id") != question["id"]
+    ):
+        return
+
+    last = options[-1]
+
+    if (
+        isinstance(last, dict)
+        and isinstance(last.get("content"), str)
+    ):
+        item["options"] = [
+            *options[:-1],
+            {
+                **last,
+                "content": _trim_footer(last["content"]),
+            },
+        ]
 
 
 def extract_document_context(pages):
@@ -84,6 +341,7 @@ def document_context(questions):
 def _fingerprint(q):
     # Child IDs, storage paths and confirmed answers
     # can change independently.
+
     data = [
         q["type"],
         bool(q["multiple_choice"]),
@@ -123,6 +381,8 @@ def attach_presentations(pdf, parsed):
 
     questions = parsed["questions"]
     pages = parsed["page_texts"]
+
+    _trim_last_option(questions)
 
     context_text = extract_document_context(pages)
 
@@ -241,9 +501,7 @@ def attach_presentations(pdf, parsed):
             "parser=presentation status=deferred"
         )
 
-    # Restore each unique passage once.
-    # Original parser fields remain unchanged.
-    formatted_passages = restore_passage_layout(
+    formatted_passages = _restore_passage_layout(
         pdf,
         questions,
     )
@@ -253,14 +511,14 @@ def attach_presentations(pdf, parsed):
 
         passage = q.get("shared_passage")
 
-        if passage in formatted_passages:
-            context[-1]["value"] = (
-                formatted_passages[passage]
+        if passage:
+            context[-1]["value"] = formatted_passages.get(
+                passage,
+                passage,
             )
 
-            # The API adds one newline between content
-            # blocks. Add another to preserve the
-            # boundary between passage and question.
+            # The API joins content blocks with a newline.
+            # An additional newline preserves block boundaries.
             if q["question_content"]:
                 context[-1]["value"] += "\n"
 
@@ -318,6 +576,7 @@ def attach_presentations(pdf, parsed):
 
         # Do not overlay a corrected stem on media
         # or shared-context projections.
+
         corrected = bool(
             p
             and p["applied_preview_owners"]
@@ -331,6 +590,7 @@ def attach_presentations(pdf, parsed):
         )
 
         # Preserve existing matching and IELTS TF/NG modes.
+
         if (
             q["type"] in {"matching", "true_false_ng"}
             and kind != "true_false"
@@ -345,6 +605,7 @@ def attach_presentations(pdf, parsed):
 
         # Choice and short-answer content remains
         # authoritative in the legacy model.
+
         if (
             mode not in {"true_false", "review"}
             and kind != "true_false"
@@ -456,6 +717,12 @@ def presentation_index(questions):
 
 def apply_presentation(item, question, exam):
     """Project a persisted sidecar; preserve older API contracts."""
+
+    _clean_saved_option(
+        item,
+        question,
+        exam,
+    )
 
     index = (
         exam.get("extra") or {}
