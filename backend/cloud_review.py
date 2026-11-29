@@ -113,6 +113,62 @@ class CloudReviewService:
 
         return exam, question
 
+    def _owned_crop_question(
+        self, question_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Fetch one owned question and its source metadata in one request."""
+
+        try:
+            question_id = str(UUID(question_id))
+        except ValueError as exc:
+            raise CloudReviewError(
+                404,
+                "Không tìm thấy câu hỏi.",
+            ) from exc
+
+        rows = self.repository._request(
+            "GET",
+            "/rest/v1/questions",
+            params={
+                "id": f"eq.{question_id}",
+                "exams.owner_id": f"eq.{self.repository.user_id}",
+                "select": (
+                    "id,exam_id,question_id,"
+                    "source_question_number,page_number,"
+                    "question_assets(*),"
+                    "exams!inner(id,owner_id,source_path,extra)"
+                ),
+            },
+        )
+
+        if not isinstance(rows, list) or len(rows) != 1:
+            raise CloudReviewError(
+                404,
+                "Không tìm thấy câu hỏi.",
+            )
+
+        question = rows[0]
+        exam = question.get("exams")
+
+        if (
+            not isinstance(exam, dict)
+            or exam.get("owner_id") != self.repository.user_id
+            or exam.get("id") != question.get("exam_id")
+            or question.get("id") != question_id
+        ):
+            raise CloudReviewError(
+                404,
+                "Không tìm thấy câu hỏi.",
+            )
+
+        assets = question.get("question_assets")
+
+        question["asset"] = (
+            assets[0] if assets else None
+        ) if isinstance(assets, list) else assets
+
+        return exam, question
+
     def _download_pdf(
         self,
         exam: dict[str, Any],
@@ -231,7 +287,7 @@ class CloudReviewService:
         force: bool = False,
     ) -> dict[str, Any]:
 
-        exam, question = self._owned_question(
+        exam, question = self._owned_crop_question(
             question_id
         )
 

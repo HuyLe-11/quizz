@@ -11,6 +11,7 @@ from backend.cloud_review import (
     CloudReviewService,
 )
 
+
 USER_ID = "11111111-1111-4111-8111-111111111111"
 EXAM_ID = "22222222-2222-4222-8222-222222222222"
 QUESTION_ID = "33333333-3333-4333-8333-333333333333"
@@ -24,6 +25,7 @@ IMAGE_PATH = (
 
 
 def sample_question():
+
     return {
         "id": QUESTION_ID,
         "exam_id": EXAM_ID,
@@ -40,6 +42,7 @@ def sample_question():
 
 
 def sample_exam():
+
     return {
         "id": EXAM_ID,
         "source_path": SOURCE_PATH,
@@ -63,7 +66,9 @@ def sample_exam():
 
 
 class CloudReviewTests(unittest.TestCase):
+
     def setUp(self):
+
         self.repository = MagicMock()
 
         self.repository.user_id = USER_ID
@@ -87,14 +92,46 @@ class CloudReviewTests(unittest.TestCase):
             path,
             **kwargs,
         ):
+
             self.requests_seen.append(
-                (method, path, kwargs)
+                (
+                    method,
+                    path,
+                    kwargs,
+                )
             )
 
             if (
                 method == "GET"
                 and path == "/rest/v1/questions"
             ):
+
+                if "exams!inner(" in kwargs.get(
+                    "params",
+                    {},
+                ).get(
+                    "select",
+                    "",
+                ):
+
+                    exam = copy.deepcopy(
+                        self.repository.get_exam_record.return_value
+                    )
+
+                    exam["owner_id"] = USER_ID
+
+                    question = exam.pop(
+                        "questions"
+                    )[0]
+
+                    question["question_assets"] = (
+                        question.get("asset")
+                    )
+
+                    question["exams"] = exam
+
+                    return [question]
+
                 return [{
                     "id": QUESTION_ID,
                     "exam_id": EXAM_ID,
@@ -103,6 +140,7 @@ class CloudReviewTests(unittest.TestCase):
             if path.startswith(
                 "/storage/v1/object/sign/"
             ):
+
                 return {
                     "signedURL": (
                         "/object/sign/"
@@ -116,6 +154,7 @@ class CloudReviewTests(unittest.TestCase):
                 method == "POST"
                 and path == "/rest/v1/red_mark_detections"
             ):
+
                 return [
                     kwargs["json_data"]
                 ]
@@ -124,6 +163,7 @@ class CloudReviewTests(unittest.TestCase):
                 method == "PATCH"
                 and path == "/rest/v1/red_mark_detections"
             ):
+
                 return [{
                     "question_id": QUESTION_ID,
                     "user_confirmed_answer": (
@@ -142,6 +182,7 @@ class CloudReviewTests(unittest.TestCase):
         )
 
     def test_unowned_question_is_not_accessible(self):
+
         self.repository._request.side_effect = (
             lambda method, path, **kwargs: []
         )
@@ -149,7 +190,10 @@ class CloudReviewTests(unittest.TestCase):
         with self.assertRaises(
             CloudReviewError
         ) as captured:
-            self.service.crop_image(QUESTION_ID)
+
+            self.service.crop_image(
+                QUESTION_ID
+            )
 
         self.assertEqual(
             captured.exception.status_code,
@@ -159,6 +203,7 @@ class CloudReviewTests(unittest.TestCase):
         self.repository.download_object.assert_not_called()
 
     def test_cached_crop_returns_signed_url(self):
+
         exam = sample_exam()
 
         exam["questions"][0]["asset"] = {
@@ -173,7 +218,9 @@ class CloudReviewTests(unittest.TestCase):
             QUESTION_ID
         )
 
-        self.assertTrue(result["cached"])
+        self.assertTrue(
+            result["cached"]
+        )
 
         self.assertIn(
             "?token=example",
@@ -189,6 +236,7 @@ class CloudReviewTests(unittest.TestCase):
         self,
         mock_crop,
     ):
+
         def create_crop(
             pdf_path,
             question_number,
@@ -196,6 +244,7 @@ class CloudReviewTests(unittest.TestCase):
             output_path,
             **kwargs,
         ):
+
             Path(output_path).write_bytes(
                 b"fake-image-data"
             )
@@ -214,7 +263,9 @@ class CloudReviewTests(unittest.TestCase):
             force=True,
         )
 
-        self.assertFalse(result["cached"])
+        self.assertFalse(
+            result["cached"]
+        )
 
         self.assertEqual(
             result["image_path"],
@@ -222,9 +273,15 @@ class CloudReviewTests(unittest.TestCase):
         )
 
         uploads = [
-            (method, path, options)
+            (
+                method,
+                path,
+                options,
+            )
+
             for method, path, options
             in self.requests_seen
+
             if (
                 method == "POST"
                 and path.startswith(
@@ -259,12 +316,18 @@ class CloudReviewTests(unittest.TestCase):
         self,
         mock_detector,
     ):
+
         mock_detector.return_value = {
             "detected_answer": "B",
             "confidence": 0.91,
             "status": "detected",
             "page_number": 1,
-            "mark_coordinates": [1, 2, 3, 4],
+            "mark_coordinates": [
+                1,
+                2,
+                3,
+                4,
+            ],
             "config_fingerprint": "test-config",
         }
 
@@ -277,12 +340,17 @@ class CloudReviewTests(unittest.TestCase):
             "B",
         )
 
-        self.assertFalse(result["cached"])
+        self.assertFalse(
+            result["cached"]
+        )
 
         saves = [
+
             options
+
             for method, path, options
             in self.requests_seen
+
             if (
                 method == "POST"
                 and path == (
@@ -291,7 +359,10 @@ class CloudReviewTests(unittest.TestCase):
             )
         ]
 
-        self.assertEqual(len(saves), 1)
+        self.assertEqual(
+            len(saves),
+            1,
+        )
 
         self.assertEqual(
             saves[0]["json_data"]["question_id"],
@@ -301,6 +372,7 @@ class CloudReviewTests(unittest.TestCase):
         mock_detector.assert_called_once()
 
     def test_confirmation_rejects_invalid_option(self):
+
         exam = sample_exam()
 
         exam["questions"][0][
@@ -315,6 +387,7 @@ class CloudReviewTests(unittest.TestCase):
         with self.assertRaises(
             CloudReviewError
         ) as captured:
+
             self.service.confirm_red_answer(
                 QUESTION_ID,
                 "Z",
@@ -326,9 +399,11 @@ class CloudReviewTests(unittest.TestCase):
         )
 
     def test_confirmation_requires_detection(self):
+
         with self.assertRaises(
             CloudReviewError
         ) as captured:
+
             self.service.confirm_red_answer(
                 QUESTION_ID,
                 "A",
@@ -340,6 +415,7 @@ class CloudReviewTests(unittest.TestCase):
         )
 
     def test_confirmation_updates_selected_answer(self):
+
         exam = sample_exam()
 
         exam["questions"][0][
@@ -362,9 +438,12 @@ class CloudReviewTests(unittest.TestCase):
         )
 
         updates = [
+
             options
+
             for method, path, options
             in self.requests_seen
+
             if (
                 method == "PATCH"
                 and path == (
