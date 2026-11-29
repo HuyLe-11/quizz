@@ -4,6 +4,8 @@ import { QuestionContent } from "./QuestionContent";
 
 export function StatementQuestion({ question }: { question: Question }) {
   const { state, setAnswer } = useQuiz();
+  const revealed = state.is_submitted ||
+      Boolean(state.checked_questions[question.question_id]);
   const answer = state.answers[question.question_id];
   const values = answer?.statement_values ?? {};
   const statements = question.statements ?? [];
@@ -22,7 +24,7 @@ export function StatementQuestion({ question }: { question: Question }) {
                   type="button"
                   key={String(value)}
                   aria-pressed={selected}
-                  disabled={state.is_submitted}
+                  disabled={revealed}
                   onClick={() => setAnswer(question.question_id, {
                     ...answer,
                     question_id: question.question_id,
@@ -33,7 +35,7 @@ export function StatementQuestion({ question }: { question: Question }) {
               );
             })}
           </div>
-          {state.is_submitted && (typeof s.correct_answer === "boolean" ? (
+          {revealed && (typeof s.correct_answer === "boolean" ? (
             <p className="mt-2 text-sm">Đáp án: {s.correct_answer ? "Đúng" : "Sai"}</p>
           ) : <p className="mt-2 text-sm text-[var(--color-text-muted)]">Chưa có đáp án xác minh.</p>)}
         </fieldset>

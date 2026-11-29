@@ -8,11 +8,13 @@ interface MatchingQuestionProps {
 
 export function MatchingQuestion({ question }: MatchingQuestionProps) {
   const { state, setAnswer } = useQuiz();
+  const revealed = state.is_submitted ||
+      Boolean(state.checked_questions[question.question_id]);
   const answer = state.answers[question.question_id];
   const selections = answer?.matching_selections || {};
 
   const handleSelect = (descIndex: number, selectedAnswer: string) => {
-    if (state.is_submitted) return;
+    if (revealed) return;
     
     setAnswer(question.question_id, {
       ...answer,
@@ -42,7 +44,7 @@ export function MatchingQuestion({ question }: MatchingQuestionProps) {
         
         let selectClass = "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:border-[var(--color-primary)]";
         
-        if (state.is_submitted) {
+        if (revealed) {
           const isCorrect = selectedVal === match.answer;
           if (isCorrect) {
             selectClass = "border-[var(--color-success)] bg-[var(--color-success-light)] dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300";
@@ -69,7 +71,7 @@ export function MatchingQuestion({ question }: MatchingQuestionProps) {
               <select
                 value={selectedVal}
                 onChange={(e) => handleSelect(idx, e.target.value)}
-                disabled={state.is_submitted}
+                disabled={revealed}
                 className={`w-full p-2.5 rounded-lg border focus:ring-2 focus:ring-[var(--color-primary-light)] focus:outline-none transition-colors text-sm ${selectClass}`}
               >
                 <option value="" disabled>-- Chọn đáp án --</option>
@@ -81,7 +83,7 @@ export function MatchingQuestion({ question }: MatchingQuestionProps) {
                 ))}
               </select>
               
-              {state.is_submitted && selectedVal !== match.answer && (
+              {revealed && selectedVal !== match.answer && (
                 <div className="mt-2 text-xs text-[var(--color-success)] font-medium flex items-center gap-1">
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />

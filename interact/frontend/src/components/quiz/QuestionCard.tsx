@@ -4,7 +4,13 @@ import { ExplanationBox } from "./ExplanationBox";
 import { McpQuestion } from "./McpQuestion";
 import { TrueFalseQuestion } from "./TrueFalseQuestion";
 import { StatementQuestion } from "./StatementQuestion";
-import { canGradeQuestion } from "../../services/stats";
+import {
+    canGradeQuestion,
+    checkQuestionCorrectness,
+} from "../../services/stats";
+import {
+    canCheckAnswer,
+} from "../../utils/quizSession";
 import { MatchingQuestion } from "./MatchingQuestion";
 import { FillInQuestion } from "./FillInQuestion";
 import { QuestionTools } from "./QuestionTools";
@@ -20,7 +26,13 @@ export function QuestionCard({
                                  question,
                                  questionIndex,
                              }: QuestionCardProps) {
-    const { state } = useQuiz();
+    const { state, checkAnswer } = useQuiz();
+
+    const revealed =
+        state.is_submitted ||
+        Boolean(state.checked_questions[question.question_id]);
+
+    const answer = state.answers[question.question_id];
 
     const getBadgeStyle = (type: string) => {
         switch (type) {
@@ -94,7 +106,7 @@ export function QuestionCard({
         <div className="w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl p-6 md:p-8 shadow-sm animate-fade-in-up">
             <div className="flex flex-wrap items-center gap-3 mb-6">
         <span className="font-mono text-sm font-bold text-[var(--color-text-muted)]">
-          Câu {questionIndex + 1}
+          Câu {question.session_source_index ?? questionIndex + 1}
         </span>
 
                 <span
@@ -122,15 +134,43 @@ export function QuestionCard({
             <SourceFidelityView question={question} />
 
             <div className="mb-4">
-                {state.is_submitted && !canGradeQuestion(question) && <p className="mb-3 text-sm text-[var(--color-text-muted)]">Chưa có đáp án xác minh; câu này không tính điểm.</p>}
+                {revealed && !canGradeQuestion(question) && <p className="mb-3 text-sm text-[var(--color-text-muted)]">Chưa có đáp án xác minh; câu này không tính điểm.</p>}
                 {renderQuestionInput()}
             </div>
 
-            {question.question_record_id && (
+            {state.settings?.feedbackMode === "instant" &&
+                !revealed &&
+                question.response_mode !== "review" && (
+                    <button
+                        type="button"
+                        disabled={!canCheckAnswer(question, answer)}
+                        onClick={() => checkAnswer(question.question_id)}
+                        className="mt-3 rounded-lg bg-[var(--color-primary)] px-4 py-2 font-semibold text-white disabled:opacity-50"
+                    >
+                        Kiểm tra đáp án
+                    </button>
+                )}
+
+            {revealed && canGradeQuestion(question) && (
+                <p
+                    role="status"
+                    className={`mt-3 font-semibold ${
+                        checkQuestionCorrectness(question, answer)
+                            ? "text-[var(--color-success)]"
+                            : "text-[var(--color-danger)]"
+                    }`}
+                >
+                    {checkQuestionCorrectness(question, answer)
+                        ? "Chính xác!"
+                        : "Chưa chính xác"}
+                </p>
+            )}
+
+            {revealed && question.question_record_id && (
                 <QuestionTools question={question} />
             )}
 
-            {state.is_submitted &&
+            {revealed &&
                 question.explanation && (
                     <ExplanationBox
                         explanation={question.explanation}

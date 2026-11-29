@@ -23,7 +23,10 @@ export function QuizNavigation() {
             
             if (isCurrent) {
               dotClass = "border-[var(--color-primary)] bg-[var(--color-primary-light)] text-[var(--color-primary)] font-bold";
-            } else if (state.is_submitted) {
+            } else if (
+              state.is_submitted ||
+              state.checked_questions[q.question_id]
+            ) {
               // Note: True correctness logic would require backend validation in a real app
               // For UI mock purposes, we just mark answered as green/info for now, 
               // or you can leave them as primary if answered.
@@ -48,9 +51,9 @@ export function QuizNavigation() {
                   aspect-square rounded-md border-2 flex items-center justify-center text-xs font-mono transition-all hover:scale-105
                   ${dotClass}
                 `}
-                title={`Câu ${idx + 1}`}
+                title={`Câu ${q.session_source_index ?? idx + 1}`}
               >
-                {idx + 1}
+                {q.session_source_index ?? idx + 1}
               </button>
             );
           })}

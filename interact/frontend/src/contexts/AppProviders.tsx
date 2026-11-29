@@ -1,5 +1,6 @@
 import {
     useReducer,
+    useRef,
     useCallback,
     useEffect,
     useState,
@@ -10,10 +11,16 @@ import type {
     Exam,
     Question,
     QuizState,
+    QuizSessionSettings,
     UserAnswer,
 } from "../types/types";
 
 import { QuizContext } from "./QuizContext";
+import {
+    buildSessionExam,
+    canCheckAnswer,
+    shouldRevealAutomatically,
+} from "../utils/quizSession";
 import { ThemeContext, type Theme } from "./ThemeContext";
 
 import {
@@ -27,7 +34,13 @@ import { MOCK_SUBJECTS } from "../data/mockData";
 import { saveQuizAttempt } from "../services/api";
 
 type QuizAction =
-    | { type: "START_QUIZ"; exam: Exam; startTime: number }
+    | {
+        type: "START_QUIZ";
+        exam: Exam;
+        settings: QuizSessionSettings;
+        startTime: number;
+    }
+    | { type: "CHECK_ANSWER"; questionId: number }
     | { type: "SET_QUESTION_INDEX"; index: number }
     | { type: "SET_ANSWER"; questionId: number; answer: UserAnswer }
     | { type: "SUBMIT_QUIZ" }
@@ -40,6 +53,9 @@ type QuizAction =
     | { type: "RESET_QUIZ" };
 
 const initialState: QuizState = {
+    settings: null,
+    deadline: null,
+    checked_questions: {},
     exam: null,
     current_index: 0,
     answers: {},
@@ -57,6 +73,12 @@ function quizReducer(
                 ...initialState,
                 exam: action.exam,
                 start_time: action.startTime,
+                settings: action.settings,
+                deadline:
+                    action.settings.durationMinutes === null
+                        ? null
+                        : action.startTime +
+                          action.settings.durationMinutes * 60_000,
             };
 
         case "SET_QUESTION_INDEX":
@@ -65,14 +87,71 @@ function quizReducer(
                 current_index: action.index,
             };
 
-        case "SET_ANSWER":
+        case "SET_ANSWER": {
+            if (
+                state.is_submitted ||
+                state.checked_questions[action.questionId]
+            ) {
+                return state;
+            }
+
+            const question = state.exam?.questions.find(
+                (q) => q.question_id === action.questionId,
+            );
+
+            if (!question) return state;
+
+            const reveal =
+                state.settings?.feedbackMode === "instant" &&
+                shouldRevealAutomatically(question) &&
+                canCheckAnswer(question, action.answer);
+
             return {
                 ...state,
                 answers: {
                     ...state.answers,
                     [action.questionId]: action.answer,
                 },
+                checked_questions: reveal
+                    ? {
+                        ...state.checked_questions,
+                        [action.questionId]: true,
+                    }
+                    : state.checked_questions,
             };
+        }
+
+        case "CHECK_ANSWER": {
+            if (
+                state.is_submitted ||
+                state.settings?.feedbackMode !== "instant" ||
+                state.checked_questions[action.questionId]
+            ) {
+                return state;
+            }
+
+            const question = state.exam?.questions.find(
+                (q) => q.question_id === action.questionId,
+            );
+
+            if (
+                !question ||
+                !canCheckAnswer(
+                    question,
+                    state.answers[action.questionId],
+                )
+            ) {
+                return state;
+            }
+
+            return {
+                ...state,
+                checked_questions: {
+                    ...state.checked_questions,
+                    [action.questionId]: true,
+                },
+            };
+        }
 
         case "SUBMIT_QUIZ":
             return {
@@ -112,13 +191,38 @@ export function QuizProvider({
         initialState,
     );
 
-    const startQuiz = useCallback((exam: Exam) => {
+    const submittedRef = useRef(false);
+
+    const startQuiz = useCallback((
+        exam: Exam,
+        settings: QuizSessionSettings,
+    ) => {
+        const sessionExam = buildSessionExam(exam, settings);
+
+        submittedRef.current = false;
+
         dispatch({
             type: "START_QUIZ",
-            exam,
+            exam: sessionExam,
+            settings,
             startTime: Date.now(),
         });
     }, []);
+
+    const checkAnswer = useCallback(
+        (questionId: number) => {
+            if (
+                state.deadline !== null &&
+                Date.now() >= state.deadline
+            ) return;
+
+            dispatch({
+                type: "CHECK_ANSWER",
+                questionId,
+            });
+        },
+        [state.deadline],
+    );
 
     const goToQuestion = useCallback((index: number) => {
         dispatch({
@@ -129,13 +233,18 @@ export function QuizProvider({
 
     const setAnswer = useCallback(
         (questionId: number, answer: UserAnswer) => {
+            if (
+                state.deadline !== null &&
+                Date.now() >= state.deadline
+            ) return;
+
             dispatch({
                 type: "SET_ANSWER",
                 questionId,
                 answer,
             });
         },
-        [],
+        [state.deadline],
     );
 
     const updateQuestion = useCallback(
@@ -159,9 +268,15 @@ export function QuizProvider({
     }, []);
 
     const submitQuiz = useCallback(() => {
-        if (!state.exam || state.is_submitted) {
+        if (
+            !state.exam ||
+            state.is_submitted ||
+            submittedRef.current
+        ) {
             return;
         }
+
+        submittedRef.current = true;
 
         const exam = state.exam;
 
@@ -188,7 +303,15 @@ export function QuizProvider({
             : 0;
 
         const time_spent = state.start_time
-            ? Math.round((Date.now() - state.start_time) / 1000)
+            ? Math.max(
+                0,
+                Math.round((
+                    Math.min(
+                        Date.now(),
+                        state.deadline ?? Infinity,
+                    ) - state.start_time
+                ) / 1000),
+            )
             : 0;
 
         const subject = MOCK_SUBJECTS.find(
@@ -204,19 +327,27 @@ export function QuizProvider({
             question_results,
         };
 
-        StatsService.saveAttempt({
-            ...result,
-            exam_id: exam.id,
-            exam_title: exam.title,
-            subject_id: exam.subject_id,
-            subject_name: subject?.name ?? "Chưa xác định",
-        });
+        if (state.settings?.saveProgress !== false) {
+            try {
+                StatsService.saveAttempt({
+                    ...result,
+                    exam_id: exam.id,
+                    exam_title: exam.title,
+                    subject_id: exam.subject_id,
+                    subject_name: subject?.name ?? "Chưa xác định",
+                });
+            } catch (error) {
+                console.error("Could not save local attempt:", error);
+            }
 
-        if (!exam.id.startsWith("exam-")) {
-            void saveQuizAttempt(exam.id, {
-                ...result,
-                completed_at: Date.now(),
-            }).catch(() => undefined);
+            if (!exam.id.startsWith("exam-")) {
+                void saveQuizAttempt(exam.id, {
+                    ...result,
+                    completed_at: Date.now(),
+                }).catch((error) => {
+                    console.error("Could not save cloud attempt:", error);
+                });
+            }
         }
 
         dispatch({ type: "SUBMIT_QUIZ" });
@@ -256,6 +387,7 @@ export function QuizProvider({
             value={{
                 state,
                 startQuiz,
+                checkAnswer,
                 goToQuestion,
                 setAnswer,
                 submitQuiz,

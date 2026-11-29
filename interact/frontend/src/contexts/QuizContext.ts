@@ -1,9 +1,13 @@
 import { createContext, useContext } from "react";
-import type { Exam, Question, QuizState, UserAnswer } from "../types/types";
+import type { Exam, Question, QuizState, UserAnswer, QuizSessionSettings } from "../types/types";
 
 interface QuizContextValue {
     state: QuizState;
-    startQuiz: (exam: Exam) => void;
+    startQuiz: (
+        exam: Exam,
+        settings: QuizSessionSettings,
+    ) => void;
+    checkAnswer: (questionId: number) => void;
     goToQuestion: (index: number) => void;
     setAnswer: (questionId: number, answer: UserAnswer) => void;
     submitQuiz: () => void;

@@ -20,6 +20,7 @@ export interface Match {
 }
 
 export interface Question {
+  session_source_index?: number;
   question_id: number;
   question_record_id?: string;
   has_source_pdf?: boolean;
@@ -140,7 +141,17 @@ export interface UserAnswer {
 
 // Quiz session state.
 
+export interface QuizSessionSettings {
+  durationMinutes: number | null;
+  feedbackMode: "submit" | "instant";
+  saveProgress: boolean;
+  questionIds: number[];
+}
+
 export interface QuizState {
+  settings: QuizSessionSettings | null;
+  deadline: number | null;
+  checked_questions: Record<number, true>;
   exam: Exam | null;
   current_index: number;
   answers: Record<number, UserAnswer>;
