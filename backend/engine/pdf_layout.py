@@ -869,6 +869,108 @@ def locate(
     return located
 
 
+def _review_visual_boundary(page, page_ocr, located, padding):
+    """True if the proposed review crop would cut an OCR visual block."""
+
+    if (
+        located.get("source") not in (
+            "paddleocr",
+            "paddleocr_inferred",
+        )
+        or not isinstance(page_ocr, dict)
+        or page.rotation
+        or page.cropbox_position != fitz.Point(0, 0)
+    ):
+        return False
+
+    x0, x1 = located["column_x"]
+
+    start = max(
+        page.rect.y0,
+        located["question_start_y"] - padding,
+    )
+
+    end = located["next_start_y"]
+
+    stop = (
+        page.rect.y1
+        if end is None
+        else end
+    )
+
+    clip = fitz.Rect(
+        x0,
+        start,
+        x1,
+        max(start + 1, stop),
+    ) & page.rect
+
+    if clip.is_empty:
+        return False
+
+    visual_labels = {
+        "image",
+        "chart",
+        "diagram",
+        "figure",
+        "table",
+    }
+
+    for node, dimensions in _sources(page_ocr):
+        if not dimensions:
+            continue
+
+        blocks = node.get("parsing_res_list")
+
+        if not isinstance(blocks, list):
+            continue
+
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+
+            label = str(
+                block.get("block_label", "")
+            ).lower()
+
+            if label not in visual_labels:
+                continue
+
+            rect = bbox(
+                block.get("block_bbox")
+                or block.get("block_polygon_points")
+            )
+
+            if rect is None:
+                continue
+
+            scaled = _scale_items(
+                page,
+                [("visual", rect)],
+                dimensions,
+            )
+
+            if not scaled:
+                continue
+
+            visual = fitz.Rect(
+                scaled[0]["bbox"]
+            )
+
+            if (clip & visual).get_area() <= 0:
+                continue
+
+            # Ignore sub-point rounding.
+            # Never ignore actual visual clipping.
+
+            expanded = clip + (-1, -1, 1, 1)
+
+            if not expanded.contains(visual):
+                return True
+
+    return False
+
+
 def _review_group(page, number, page_ocr, located, padding):
     """Keep original overlapping layout blocks intact for source review.
 
@@ -876,6 +978,9 @@ def _review_group(page, number, page_ocr, located, padding):
     Return a shared review region, or a full-page fallback for inferred rows
     without trustworthy block coordinates. Never modify recognition geometry.
     """
+    if _review_visual_boundary(page, page_ocr, located, padding):
+        return tuple(page.rect), None
+
     if (located["source"] not in ("paddleocr", "paddleocr_inferred")
             or located["next_start_y"] is None):
         return None
