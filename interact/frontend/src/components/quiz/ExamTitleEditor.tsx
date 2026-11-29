@@ -1,3 +1,4 @@
+import { userErrorMessage } from "../../utils/userMessages";
 import { useState } from "react";
 import { renameExam } from "../../services/api";
 
@@ -59,9 +60,7 @@ export function ExamTitleEditor({
             setEditing(false);
         } catch (cause: unknown) {
             setError(
-                cause instanceof Error
-                    ? cause.message
-                    : "Không thể đổi tên bài kiểm tra.",
+                userErrorMessage(cause, "Không thể đổi tên bài kiểm tra."),
             );
         } finally {
             setSaving(false);

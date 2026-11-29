@@ -1,3 +1,4 @@
+import { userErrorMessage } from "../utils/userMessages";
 import {
     useEffect,
     useRef,
@@ -71,9 +72,7 @@ const typeLabels: Record<QuestionType, string> = {
 };
 
 function messageOf(error: unknown): string {
-    return error instanceof Error
-        ? error.message
-        : "Đã xảy ra lỗi.";
+    return userErrorMessage(error, "Chưa thể thực hiện thao tác này.");
 }
 
 export function ManualExamEditorPage() {
@@ -591,7 +590,7 @@ function ManualExamEditor({
 
                     <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
                         Điều chỉnh nội dung, cấu trúc
-                        và đáp án mà không chạy lại OCR.
+                        và đáp án mà không cần tải lại tài liệu.
                     </p>
                 </div>
 
@@ -974,7 +973,7 @@ function ManualExamEditor({
                             </div>
 
                             <p className="text-xs text-[var(--color-text-muted)]">
-                                Muốn tách câu OCR nhận diện nhầm,
+                                Muốn tách câu bị nhận diện nhầm,
                                 hãy đặt con trỏ ngay trước nội dung
                                 câu tiếp theo rồi chọn
                                 Tách tại con trỏ.

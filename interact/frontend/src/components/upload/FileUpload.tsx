@@ -1,3 +1,4 @@
+import { userErrorMessage, uploadFailureMessage } from "../../utils/userMessages";
 import {
   useEffect,
   useRef,
@@ -50,7 +51,7 @@ const STEPS = [
   },
   {
     phase: "ocr",
-    label: "Nhận diện bằng PaddleOCR",
+    label: "Đọc nội dung tài liệu",
   },
   {
     phase: "question_extraction",
@@ -73,8 +74,8 @@ const STEPS = [
 
 const PHASE_LABELS: Record<UploadJobPhase, string> = {
   queued: "Đang chờ đến lượt xử lý",
-  starting: "Đang khởi tạo tác vụ",
-  ocr: "Đang nhận diện nội dung bằng PaddleOCR",
+  starting: "Đang chuẩn bị xử lý tài liệu",
+  ocr: "Đang đọc nội dung tài liệu",
   question_extraction: "Đang phân tích câu hỏi",
   source_pdf_save: "Đang lưu PDF gốc",
   question_crops: "Đang xử lý ảnh câu hỏi",
@@ -314,9 +315,7 @@ function UploadPanel({
         kind: "paused",
 
         message:
-            cause instanceof Error
-                ? cause.message
-                : "Không thể đọc trạng thái tác vụ.",
+            userErrorMessage(cause, "Chưa thể cập nhật tiến trình xử lý."),
       });
     });
 
@@ -485,9 +484,7 @@ function UploadPanel({
         );
       } catch {
         setStorageWarning(
-            "Đã nhận Job ID nhưng không lưu được " +
-            "vào trình duyệt. Không nên refresh " +
-            "trước khi hoàn thành.",
+            "PDF đã được tiếp nhận nhưng chưa thể lưu tiến trình. Hãy giữ trang này mở cho đến khi hoàn thành.",
         );
       }
 
@@ -498,9 +495,7 @@ function UploadPanel({
     } catch (cause) {
       if (!controller.signal.aborted) {
         setError(
-            cause instanceof Error
-                ? cause.message
-                : "Không nhận được mã tác vụ.",
+            userErrorMessage(cause, "Chưa xác nhận tài liệu đã được tiếp nhận. Hãy kiểm tra lịch sử trước khi tải lại."),
         );
       }
 
@@ -555,8 +550,8 @@ function UploadPanel({
       if (
           !window.confirm(
               "Bạn đã kiểm tra Lịch sử PDF chưa? " +
-              "Xóa theo dõi không hủy tác vụ backend. " +
-              "Tải lại PDF có thể tạo tác vụ trùng.",
+              "Dừng theo dõi không hủy quá trình xử lý. " +
+              "Tải lại PDF có thể tạo đề trùng.",
           )
       ) {
         return false;
@@ -614,7 +609,7 @@ function UploadPanel({
       submitting
           ? "Đang gửi PDF đến máy chủ"
           : !jobId
-              ? "Chưa xác định được mã tác vụ"
+              ? "Chưa xác nhận tài liệu đã được tiếp nhận"
               : job?.status === "completed"
                   ? "Đã hoàn thành"
                   : job?.status === "failed"
@@ -643,7 +638,7 @@ function UploadPanel({
                   to="/history"
                   className="mt-3 block text-[var(--color-primary)]"
               >
-                Kiểm tra lịch sử PDF
+                Xem lịch sử đề thi
               </Link>
 
               <button
@@ -651,7 +646,7 @@ function UploadPanel({
                   className={`${SECONDARY} mt-3`}
                   onClick={() => resetTracking()}
               >
-                Xóa bản ghi theo dõi
+                Dừng theo dõi
               </button>
 
             </div>
@@ -768,7 +763,7 @@ function UploadPanel({
 
               <label className="mb-4 block text-sm text-[var(--color-text-secondary)]">
 
-                Mô hình OCR
+                Chế độ nhận diện
 
                 <select
                     value={record?.model ?? model}
@@ -782,11 +777,11 @@ function UploadPanel({
                 >
 
                   <option value="PaddleOCR-VL-1.6">
-                    PaddleOCR-VL-1.6 · bố cục, công thức và bảng
+                    Tài liệu có công thức, bảng và hình ảnh (khuyên dùng)
                   </option>
 
                   <option value="PP-OCRv6">
-                    PP-OCRv6 · nhận dạng văn bản nhanh
+                    Tài liệu chủ yếu là văn bản (nhanh)
                   </option>
 
                 </select>
@@ -907,9 +902,8 @@ function UploadPanel({
 
                         <p className="mt-4 text-sm text-[var(--color-text-secondary)]">
 
-                          Máy chủ có thể đã nhận PDF nhưng trình
-                          duyệt chưa nhận được Job ID.
-                          Kiểm tra lịch sử trước khi tải lại.
+                          PDF có thể đã được tiếp nhận.
+                          Hãy kiểm tra lịch sử đề thi trước khi tải lại.
 
                         </p>
 
@@ -937,7 +931,7 @@ function UploadPanel({
                             className="mt-4 text-sm text-[var(--color-text-secondary)]"
                         >
 
-                          {poll.message} Tác vụ có thể vẫn đang chạy;
+                          {poll.message} Tài liệu có thể vẫn đang được xử lý;
                           không cần gửi lại PDF để tiếp tục theo dõi.
 
                         </p>
@@ -954,8 +948,7 @@ function UploadPanel({
                         >
 
                           {
-                              job.error ||
-                              "Không thể xử lý PDF."
+                              uploadFailureMessage(job)
                           }
 
                         </p>
@@ -1002,7 +995,7 @@ function UploadPanel({
                               to="/history"
                               className="text-sm text-[var(--color-primary)]"
                           >
-                            Kiểm tra lịch sử PDF
+                            Xem lịch sử đề thi
                           </Link>
 
                           <button
@@ -1031,8 +1024,8 @@ function UploadPanel({
 
                           {
                             jobId
-                                ? "Bạn có thể rời trang hoặc refresh; quay lại trang chủ để tiếp tục theo dõi."
-                                : "Vui lòng không refresh khi đang chờ mã tác vụ."
+                                ? "Bạn có thể rời trang và quay lại trang chủ để theo dõi tiến trình."
+                                : "Hãy giữ trang này mở trong khi hệ thống tiếp nhận PDF."
                           }
 
                         </p>

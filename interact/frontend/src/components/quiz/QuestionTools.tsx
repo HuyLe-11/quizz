@@ -1,3 +1,4 @@
+import { userErrorMessage } from "../../utils/userMessages";
 import { useState } from "react";
 
 import {
@@ -124,9 +125,7 @@ function QuestionToolsState({
       setSelectedAnswer(null);
     } catch (requestError) {
       setError(
-          requestError instanceof Error
-              ? requestError.message
-              : "Không thể nhận diện dấu đỏ.",
+          userErrorMessage(requestError, "Không thể nhận diện dấu đỏ."),
       );
     } finally {
       setIsDetecting(false);
@@ -172,9 +171,7 @@ function QuestionToolsState({
       setSelectedAnswer(null);
     } catch (requestError) {
       setError(
-          requestError instanceof Error
-              ? requestError.message
-              : "Không thể lưu đáp án xác nhận.",
+          userErrorMessage(requestError, "Không thể lưu đáp án xác nhận."),
       );
     } finally {
       setIsSavingAnswer(false);
@@ -202,9 +199,7 @@ function QuestionToolsState({
       setIsImageOpen(true);
     } catch (requestError) {
       setError(
-          requestError instanceof Error
-              ? requestError.message
-              : "Không thể tạo ảnh câu hỏi.",
+          userErrorMessage(requestError, "Không thể tạo ảnh câu hỏi."),
       );
     } finally {
       setIsCropping(false);

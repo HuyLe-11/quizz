@@ -392,8 +392,8 @@ export function StatsPage() {
         <div className="fixed inset-0 z-70 flex items-center justify-center p-6">
           <div className="absolute inset-0 bg-black/40" onClick={() => setDevPopup({ open: false, attemptId: null })} />
           <div className="relative z-80 max-w-sm w-full rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] p-6">
-            <h3 className="text-lg font-semibold text-[var(--color-text)]">Tính năng đang được phát triển</h3>
-            <p className="mt-2 text-sm text-[var(--color-text-secondary)]">Chức năng xem lại chi tiết đang được hoàn thiện và sẽ có trong bản cập nhật tiếp theo.</p>
+            <h3 className="text-lg font-semibold text-[var(--color-text)]">Chưa có chi tiết bài làm tại đây</h3>
+            <p className="mt-2 text-sm text-[var(--color-text-secondary)]">Bạn vẫn có thể theo dõi điểm số và tiến độ học tập trên biểu đồ này.</p>
             <div className="mt-4 flex justify-end">
               <button onClick={() => setDevPopup({ open: false, attemptId: null })} className="rounded-full bg-[var(--color-primary)] px-4 py-2 text-sm font-semibold text-[var(--color-primary-foreground)]">Đóng</button>
             </div>

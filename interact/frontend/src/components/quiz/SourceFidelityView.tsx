@@ -155,8 +155,8 @@ function SourceImagePanel({
                     </p>
 
                     <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-                        Hãy đối chiếu ảnh gốc nếu văn bản OCR
-                        không thể hiện đầy đủ định dạng.
+                        Hãy xem ảnh gốc nếu nội dung hiển thị
+                        chưa đầy đủ hoặc không đúng định dạng.
                         Ảnh có thể chứa đáp án hoặc dấu chấm tay.
                     </p>
                 </>

@@ -1,3 +1,4 @@
+import { userErrorMessage } from "../../utils/userMessages";
 import {
     useEffect,
     useRef,
@@ -288,9 +289,7 @@ export function QuizSessionSetup({
             }, title);
         } catch (error) {
             setTitleError(
-                error instanceof Error
-                    ? error.message
-                    : "Không thể lưu tên bài kiểm tra.",
+                userErrorMessage(error, "Không thể lưu tên bài kiểm tra."),
             );
         } finally {
             savingRef.current = false;

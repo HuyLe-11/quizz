@@ -1,3 +1,4 @@
+import { userErrorMessage } from "../utils/userMessages";
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuiz } from "../contexts/QuizContext";
@@ -66,9 +67,7 @@ function QuizEntry({
         if (cancelled) return;
 
         setError(
-          reason instanceof Error
-            ? reason.message
-            : "Không thể tải đề thi.",
+          userErrorMessage(reason, "Không thể tải đề thi."),
         );
       });
 

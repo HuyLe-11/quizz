@@ -1,3 +1,4 @@
+import { userErrorMessage } from "../utils/userMessages";
 import { useEffect, useState } from "react";
 import {
     Link,
@@ -38,14 +39,14 @@ const ISSUE_LABELS: Record<string, string> = {
     choice_labels_invalid: "Nhãn phương án không hợp lệ",
     choice_content_empty: "Phương án thiếu nội dung",
     expected_four_choices: "Không đủ phương án A–D theo chỉ dẫn",
-    existing_review_flag: "Parser yêu cầu đối chiếu",
+    existing_review_flag: "Cần đối chiếu với tài liệu gốc",
 };
 
 const UNAVAILABLE_LABELS = {
-    missing: "Đề này chưa có báo cáo rà soát khi import.",
-    invalid: "Báo cáo rà soát không hợp lệ.",
-    unsupported: "Phiên bản báo cáo chưa được hỗ trợ.",
-    stale: "Báo cáo không còn khớp danh sách câu hỏi.",
+    missing: "Đề này chưa có kết quả kiểm tra tự động.",
+    invalid: "Chưa thể hiển thị kết quả kiểm tra tự động.",
+    unsupported: "Kết quả kiểm tra của đề này chưa khả dụng.",
+    stale: "Đề đã thay đổi kể từ lần kiểm tra trước.",
 };
 
 const TYPE_LABELS: Record<string, string> = {
@@ -112,11 +113,11 @@ function getReviewReasons(
     const reasons = new Set<string>();
 
     if (item?.warning) {
-        reasons.add(item.warning);
+        reasons.add("Cần kiểm tra câu hỏi với tài liệu gốc.");
     }
 
     for (const code of item?.issue_codes ?? []) {
-        reasons.add(ISSUE_LABELS[code] ?? code);
+        reasons.add(ISSUE_LABELS[code] ?? "Cần kiểm tra định dạng câu hỏi.");
     }
 
     if (question.requires_review) {
@@ -287,9 +288,7 @@ function ExamPreview({
             .catch((cause: unknown) => {
                 if (!cancelled) {
                     setError(
-                        cause instanceof Error
-                            ? cause.message
-                            : "Không thể tải đề thi.",
+                        userErrorMessage(cause, "Không thể tải đề thi."),
                     );
                 }
             });
@@ -319,9 +318,7 @@ function ExamPreview({
                     setReview({
                         status: "error",
                         message:
-                            cause instanceof Error
-                                ? cause.message
-                                : "Không thể tải báo cáo.",
+                            userErrorMessage(cause, "Không thể tải báo cáo."),
                     });
                 }
             });
@@ -509,7 +506,7 @@ function ExamPreview({
 
                 {review.status === "loading" && (
                     <p role="status" className="mt-3 text-sm">
-                        Đang tải báo cáo import...
+                        Đang tải kết quả kiểm tra đề...
                         Bộ lọc hiện dựa trên cảnh báo hiển thị.
                     </p>
                 )}
@@ -543,15 +540,14 @@ function ExamPreview({
 
                 {report?.status === "available" && !available && (
                     <p role="alert" className="mt-3 text-sm">
-                        Báo cáo import không hợp lệ hoặc
-                        không khớp danh sách câu hỏi.
-                        Bộ lọc chỉ sử dụng cảnh báo hiện tại.
+                        Kết quả kiểm tra trước đó chưa khả dụng.
+                        Bạn vẫn có thể kiểm tra các câu hỏi hiện tại.
                     </p>
                 )}
 
                 {available && (
                     <p className="mt-3 text-xs text-[var(--color-text-secondary)]">
-                        Báo cáo import ghi nhận{" "}
+                        Hệ thống phát hiện{" "}
                         {available.review_summary.needs_review}
                         {" "}câu cần rà soát,
                         trong đó có{" "}

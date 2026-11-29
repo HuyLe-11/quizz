@@ -1,3 +1,4 @@
+import { userErrorMessage } from "../utils/userMessages";
 import {
     useState,
     type FormEvent,
@@ -89,9 +90,7 @@ export function AuthPage({
 
                 if (!activated) {
                     setMessage(
-                        "Yêu cầu đăng ký đã được gửi. " +
-                        "Hãy kiểm tra email xác nhận nếu " +
-                        "Supabase yêu cầu xác minh tài khoản.",
+                        "Yêu cầu đăng ký đã được gửi. Hãy kiểm tra email để xác nhận tài khoản.",
                     );
 
                     setPassword("");
@@ -109,9 +108,7 @@ export function AuthPage({
             });
         } catch (reason) {
             setError(
-                reason instanceof Error
-                    ? reason.message
-                    : "Không thể xác thực tài khoản.",
+                userErrorMessage(reason, "Không thể xác thực tài khoản."),
             );
         } finally {
             setSubmitting(false);
@@ -149,8 +146,8 @@ export function AuthPage({
                         role="alert"
                         className="mb-5 rounded-lg border border-[var(--color-danger)] p-3 text-sm text-[var(--color-danger)]"
                     >
-                        Thiếu cấu hình Supabase trong
-                        frontend/.env.local.
+                        Tính năng đăng nhập hiện chưa khả dụng.
+                        Vui lòng quay lại sau.
                     </p>
                 )}
 

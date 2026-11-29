@@ -1,3 +1,4 @@
+import { userErrorMessage } from "../../utils/userMessages";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -33,9 +34,7 @@ export function Header() {
             await logout();
         } catch (reason) {
             setError(
-                reason instanceof Error
-                    ? reason.message
-                    : "Không thể đăng xuất.",
+                userErrorMessage(reason, "Không thể đăng xuất."),
             );
         } finally {
             setSigningOut(false);

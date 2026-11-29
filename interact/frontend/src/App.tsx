@@ -85,7 +85,7 @@ function ExamPreviewWorkspace() {
 
                         <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
                             Sửa nội dung, đáp án, tách hoặc
-                            gộp câu hỏi mà không cần chạy lại OCR.
+                            gộp câu hỏi mà không cần tải lại tài liệu.
                         </p>
                     </div>
 

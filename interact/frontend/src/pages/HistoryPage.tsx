@@ -1,3 +1,4 @@
+import { userErrorMessage } from "../utils/userMessages";
 import { useEffect, useState } from "react";
 
 import { useNavigate } from "react-router-dom";
@@ -55,9 +56,7 @@ export function HistoryPage() {
       } catch (requestError) {
         if (!ignore) {
           setError(
-              requestError instanceof Error
-                  ? requestError.message
-                  : "Không thể tải thư viện đề.",
+              userErrorMessage(requestError, "Không thể tải thư viện đề."),
           );
         }
       } finally {

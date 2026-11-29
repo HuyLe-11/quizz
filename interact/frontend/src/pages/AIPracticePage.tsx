@@ -1,3 +1,4 @@
+import { userErrorMessage } from "../utils/userMessages";
 import {
     useEffect,
     useRef,
@@ -71,9 +72,7 @@ function getErrorMessage(
     error: unknown,
     fallback: string,
 ): string {
-    return error instanceof Error
-        ? error.message
-        : fallback;
+    return userErrorMessage(error, fallback);
 }
 
 export function AIPracticePage() {
@@ -369,7 +368,7 @@ export function AIPracticePage() {
             );
 
             setUploadMessage(
-                `Đã tải đề cương lên (${uploaded.chunk_count} đoạn).`,
+                "Đề cương đã sẵn sàng. Bạn có thể tạo câu hỏi luyện tập.",
             );
 
             setFile(null);
@@ -454,8 +453,7 @@ export function AIPracticePage() {
                 "insufficient_context"
             ) {
                 setGenerationMessage(
-                    generated.message ||
-                    "Đề cương chưa có đủ nội dung phù hợp cho chủ đề này.",
+                    "Đề cương chưa có đủ nội dung phù hợp. Bạn hãy thử một chủ đề khác.",
                 );
 
                 return;
@@ -737,9 +735,8 @@ export function AIPracticePage() {
                             </label>
 
                             <p className="text-xs text-[var(--color-text-muted)]">
-                                Sử dụng PDF có lớp văn bản.
-                                Tài liệu scan chưa được hỗ trợ
-                                trong luồng RAG.
+                                Hãy chọn PDF có thể sao chép văn bản.
+                                Tài liệu chỉ chứa ảnh chụp chưa được hỗ trợ.
                             </p>
 
                             {uploadMessage && (
@@ -1093,7 +1090,7 @@ export function AIPracticePage() {
 
                         {draftLearningExam && (
                             <span className="rounded-full border border-[var(--color-primary)] px-2.5 py-0.5 text-xs font-medium text-[var(--color-primary)]">
-                                Adaptive RAG
+                                Luyện tập cá nhân hóa
                             </span>
                         )}
                     </div>
