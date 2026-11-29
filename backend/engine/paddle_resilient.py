@@ -53,8 +53,20 @@ class UnconnectedSubmissionError(client.PaddleOCRTimeoutError):
     """All attempted submissions ended in direct ConnectTimeout."""
 
 
-def _optional_payload(model: str) -> dict[str, bool]:
-    if model == "PaddleOCR-VL-1.6":
+def _optional_payload(
+    model: str,
+    *,
+    profile: str = "content",
+) -> dict[str, bool]:
+    if profile not in {"content", "geometry"}:
+        raise ValueError("Unknown PaddleOCR profile.")
+
+    if profile == "geometry" and model not in {
+        "PaddleOCR-VL-1.6", "PP-OCRv6",
+    }:
+        raise ValueError("Unsupported geometry OCR model.")
+
+    if profile == "geometry" or model == "PaddleOCR-VL-1.6":
         return {
             "useDocOrientationClassify": False,
             "useDocUnwarping": False,
@@ -324,6 +336,7 @@ def _submit_job(
     job_url,
     headers,
     timeout,
+    profile="content",
 ) -> str:
 
     attempts = _submit_attempts()
@@ -332,7 +345,7 @@ def _submit_job(
         timeout[1]
     )
 
-    payload = _optional_payload(model)
+    payload = _optional_payload(model, profile=profile)
 
     logger.info(
         "paddleocr:submit_options model=%s options=%s",
@@ -559,6 +572,7 @@ def _process_batch(
     recovery,
     result_timeout,
     journal=None,
+    profile="content",
 ):
 
     key = None
@@ -590,6 +604,7 @@ def _process_batch(
                     job_url=job_url,
                     headers=headers,
                     timeout=timeout,
+                    **({"profile": profile} if profile != "content" else {}),
                 )
 
             except QueueFullError:
@@ -714,6 +729,7 @@ def _process_batch(
             job_url=job_url,
             headers=headers,
             timeout=timeout,
+            **({"profile": profile} if profile != "content" else {}),
         )
 
     logger.info(
@@ -854,7 +870,13 @@ def recognize_pdf(
     user_id: str | None = None,
     filename: str | None = None,
     journal_path: Path = DEFAULT_PATH,
+    profile: str = "content",
 ) -> tuple[str, dict[str, Any]]:
+
+    options = _optional_payload(model, profile=profile)
+
+    if profile == "geometry" and user_id is None:
+        raise ValueError("Geometry OCR requires an owner-scoped journal.")
 
     if (user_id is None) != (filename is None):
         raise ValueError(
@@ -933,6 +955,9 @@ def recognize_pdf(
             "PADDLEOCR_EMPTY_TEXT_FALLBACK_MODEL "
             "must be PP-OCRv6 or empty."
         )
+
+    if profile == "geometry":
+        alternate = ""
 
     headers = {
         "Authorization": f"Bearer {token}",
@@ -1022,7 +1047,7 @@ def recognize_pdf(
                     for batch in batches
                 ],
 
-                "options": _optional_payload(model),
+                "options": options,
 
                 "alternate": alternate,
 
@@ -1032,6 +1057,9 @@ def recognize_pdf(
 
             if transport is not None:
                 plan["transport"] = transport
+
+            if profile == "geometry":
+                plan["profile"] = profile
 
             fingerprint = hashlib.sha256(
                 json.dumps(
@@ -1083,6 +1111,7 @@ def recognize_pdf(
                     recovery=recovery,
                     result_timeout=result_timeout,
                     journal=journal,
+                    **({"profile": profile} if profile != "content" else {}),
                 )
 
             def check_count(pages):
