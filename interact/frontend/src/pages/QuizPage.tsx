@@ -1,10 +1,20 @@
+import { userErrorMessage } from "../utils/userMessages";
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuiz } from "../contexts/QuizContext";
 import { getExam } from "../services/api";
-import { MOCK_EXAM } from "../data/mockData";
+import { MOCK_EXAMS, MOCK_EXAM } from "../data/mockData";
+import {
+  QuizSessionSetup,
+  QuizSessionTimer,
+} from "../components/quiz/QuizSessionSetup";
+import {
+  canGradeQuestion,
+  checkQuestionCorrectness,
+} from "../services/stats";
 import type { Exam } from "../types/types";
 import { QuizProgress } from "../components/quiz/QuizProgress";
+import { QuestionContent } from "../components/quiz/QuestionContent";
 import { QuestionCard } from "../components/quiz/QuestionCard";
 import { QuizNavigation } from "../components/quiz/QuizNavigation";
 
@@ -13,44 +23,144 @@ import { QuizNavigation } from "../components/quiz/QuizNavigation";
  */
 export function QuizPage() {
   const { examId } = useParams<{ examId: string }>();
+  const [round, setRound] = useState(0);
+
+  if (!examId) return null;
+
+  return (
+    <QuizEntry
+      key={`${examId}:${round}`}
+      examId={examId}
+      onRestart={() => setRound((value) => value + 1)}
+    />
+  );
+}
+
+function QuizEntry({
+  examId,
+  onRestart,
+}: {
+  examId: string;
+  onRestart: () => void;
+}) {
   const navigate = useNavigate();
-  const { state, currentQuestion, startQuiz, nextQuestion, prevQuestion, submitQuiz } = useQuiz();
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const { startQuiz, resetQuiz } = useQuiz();
 
-  // Initialize quiz if accessed directly
+  const mockExam = MOCK_EXAMS.find(
+    (exam) => exam.id === examId,
+  ) ?? (MOCK_EXAM.id === examId ? MOCK_EXAM : null);
+
+  const [exam, setExam] = useState<Exam | null>(mockExam);
+  const [error, setError] = useState<string | null>(null);
+  const [started, setStarted] = useState(false);
+
   useEffect(() => {
-    if (examId && state.exam?.id !== examId) {
-      if (examId === MOCK_EXAM.id) {
-        startQuiz(MOCK_EXAM);
-        return;
-      }
-      let cancelled = false;
-      getExam(examId).then((exam: Exam) => {
-        if (!cancelled) startQuiz(exam);
-      }).catch((error: Error) => {
-        if (cancelled) return;
-        setLoadError(error.message || "Không thể tải bài trắc nghiệm này.");
-      });
-      return () => { cancelled = true; };
-    }
-  }, [state.exam?.id, examId, startQuiz]);
+    if (mockExam) return;
 
-  if (!state.exam || state.exam.id !== examId || !currentQuestion) {
+    let cancelled = false;
+
+    getExam(examId)
+      .then((loaded) => {
+        if (!cancelled) setExam(loaded);
+      })
+      .catch((reason: unknown) => {
+        if (cancelled) return;
+
+        setError(
+          userErrorMessage(reason, "Không thể tải đề thi."),
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [examId, mockExam]);
+
+  const cancel = () => {
+    resetQuiz();
+
+    navigate(
+      mockExam
+        ? "/"
+        : `/exams/${encodeURIComponent(examId)}`,
+      { replace: true },
+    );
+  };
+
+  if (started) {
+    return <ActiveQuizPage onRestart={onRestart} />;
+  }
+
+  if (error || (exam && !exam.questions.length)) {
     return (
-      <div className="flex items-center justify-center min-h-[calc(100vh-64px)]">
-        <div className="flex flex-col items-center">
-          {loadError ? <p className="text-[var(--color-danger)]">{loadError}</p> : <>
-          <div className="w-12 h-12 border-4 border-[var(--color-primary)] border-t-transparent rounded-full animate-spin mb-4"></div>
-          <p className="text-[var(--color-text-muted)]">Đang tải đề...</p>
-          </>}
-        </div>
+      <div className="mx-auto max-w-xl space-y-4 p-8">
+        <p role="alert">
+          {error ?? "Đề thi không có câu hỏi."}
+        </p>
+
+        <button
+          onClick={cancel}
+          className="text-[var(--color-primary)]"
+        >
+          Quay lại
+        </button>
       </div>
     );
   }
 
+  if (!exam) {
+    return (
+      <div role="status" className="p-10 text-center">
+        Đang tải danh sách câu hỏi...
+      </div>
+    );
+  }
+
+  return (
+    <QuizSessionSetup
+      exam={exam}
+      onCancel={cancel}
+      onStart={(settings, title) => {
+        startQuiz({ ...exam, title }, settings);
+        setStarted(true);
+      }}
+    />
+  );
+}
+
+function ActiveQuizPage({
+  onRestart,
+}: {
+  onRestart: () => void;
+}) {
+  const navigate = useNavigate();
+  const {
+    state,
+    currentQuestion,
+    nextQuestion,
+    prevQuestion,
+    submitQuiz,
+    resetQuiz,
+  } = useQuiz();
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  if (!state.exam || !currentQuestion) {
+    return null;
+  }
+
+  const gradedQuestions = state.exam.questions.filter(
+    canGradeQuestion,
+  );
+
+  const correctCount = gradedQuestions.filter(
+    (question) => checkQuestionCorrectness(
+      question,
+      state.answers[question.question_id],
+    ),
+  ).length;
+
   const handleBack = () => {
     if (confirm("Bạn có chắc muốn rời khỏi bài làm không? Tiến độ hiện tại sẽ bị mất.")) {
+      resetQuiz();
       navigate("/");
     }
   };
@@ -75,6 +185,15 @@ export function QuizPage() {
         </div>
         
         <div className="flex items-center gap-3">
+          {state.deadline !== null && (
+            <QuizSessionTimer
+              key={state.start_time}
+              deadline={state.deadline}
+              submitted={state.is_submitted}
+              onExpire={submitQuiz}
+            />
+          )}
+
           <span className="font-mono text-sm font-semibold text-[var(--color-primary)] bg-[var(--color-primary-light)] px-3 py-1 rounded-full">
             {state.current_index + 1} / {state.exam.question_count}
           </span>
@@ -89,6 +208,43 @@ export function QuizPage() {
         </div>
       </div>
 
+      {state.is_submitted && (
+        <section className="mb-6 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
+          <h3 className="text-lg font-bold">
+            Kết quả làm bài
+          </h3>
+
+          <p className="mt-2 text-2xl font-semibold text-[var(--color-primary)]">
+            {gradedQuestions.length
+              ? `${Math.round(correctCount * 100 / gradedQuestions.length)}%`
+              : "Chưa có đáp án xác minh"}
+          </p>
+
+          <p className="mt-2 text-sm text-[var(--color-text-secondary)]">
+            Đúng {correctCount}/{gradedQuestions.length} câu có thể chấm.
+            Tổng số câu: {state.exam.question_count}.
+          </p>
+
+          {state.settings?.saveProgress === false && (
+            <p className="mt-1 text-sm text-[var(--color-text-muted)]">
+              Phiên này không được lưu vào tiến trình học tập.
+            </p>
+          )}
+
+          <button
+            type="button"
+            onClick={onRestart}
+            className="mt-4 rounded-lg bg-[var(--color-primary)] px-4 py-2 font-semibold text-white"
+          >
+            Làm lại bài
+          </button>
+        </section>
+      )}
+
+      {state.exam.document_context && <details className="mb-4 rounded-lg border border-[var(--color-border)] p-4" open>
+        <summary className="cursor-pointer font-semibold">Dữ kiện chung của đề</summary>
+        <QuestionContent content={state.exam.document_context} className="mt-2 text-sm" />
+      </details>}
       <div className="mb-6">
         <QuizProgress />
       </div>

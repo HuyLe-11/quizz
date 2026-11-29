@@ -1,4 +1,5 @@
 import { useQuiz } from "../../contexts/QuizContext";
+import { canGradeQuestion } from "../../services/stats";
 import type { Question } from "../../types/types";
 
 interface TrueFalseQuestionProps {
@@ -7,11 +8,13 @@ interface TrueFalseQuestionProps {
 
 export function TrueFalseQuestion({ question }: TrueFalseQuestionProps) {
   const { state, setAnswer } = useQuiz();
+  const revealed = state.is_submitted ||
+      Boolean(state.checked_questions[question.question_id]);
   const answer = state.answers[question.question_id];
   const selectedValue = answer?.true_false_value;
 
   const handleSelect = (val: string) => {
-    if (state.is_submitted) return;
+    if (revealed) return;
     setAnswer(question.question_id, {
       ...answer,
       question_id: question.question_id,
@@ -32,7 +35,7 @@ export function TrueFalseQuestion({ question }: TrueFalseQuestionProps) {
         
         let stateClass = "border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[var(--color-text)]";
         
-        if (isSelected && !state.is_submitted) {
+        if (isSelected && (!revealed || !canGradeQuestion(question))) {
           if (opt.value === "true") {
             stateClass = "border-[var(--color-success)] bg-[var(--color-success-light)] dark:bg-emerald-950/30 text-[var(--color-success)] dark:text-emerald-400";
           } else if (opt.value === "false") {
@@ -42,7 +45,7 @@ export function TrueFalseQuestion({ question }: TrueFalseQuestionProps) {
           }
         }
 
-        if (state.is_submitted) {
+        if (revealed && canGradeQuestion(question)) {
           const isCorrect = question.option_answer?.[0] === opt.value;
           
           if (isCorrect) {
@@ -58,7 +61,7 @@ export function TrueFalseQuestion({ question }: TrueFalseQuestionProps) {
           <button
             key={opt.value}
             onClick={() => handleSelect(opt.value)}
-            disabled={state.is_submitted}
+            disabled={revealed}
             className={`flex-1 p-6 rounded-xl border-2 font-bold text-lg transition-all text-center ${stateClass}`}
           >
             {opt.label}

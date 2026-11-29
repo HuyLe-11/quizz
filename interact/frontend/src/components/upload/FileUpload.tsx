@@ -1,178 +1,1067 @@
-import { useState, useRef } from "react";
-import { useNavigate } from "react-router-dom";
-import { uploadPdf } from "../../services/api";
+import { userErrorMessage, uploadFailureMessage } from "../../utils/userMessages";
+import {
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
-/**
- * PDF file upload component with drag & drop support.
- */
+import type {
+  ChangeEvent,
+  DragEvent,
+} from "react";
+
+import {
+  Link,
+  useNavigate,
+} from "react-router-dom";
+
+import { useAuth } from "../../contexts/AuthContext";
+
+import {
+  createUploadJob,
+  getUploadJob,
+} from "../../services/api";
+
+import {
+  clearUploadTracking,
+  followUploadJob,
+  isTerminalUploadJob,
+  readUploadTracking,
+  saveUploadTracking,
+  validateUploadJob,
+} from "../../services/uploadTracking";
+
+import type {
+  UploadTracking,
+} from "../../services/uploadTracking";
+
+import type {
+  UploadJob,
+  UploadJobPhase,
+} from "../../types/types";
+
+
+const MAX_FILE_SIZE = 30 * 1024 * 1024;
+
+
+const STEPS = [
+  {
+    phase: "uploading",
+    label: "Tiếp nhận tệp PDF",
+  },
+  {
+    phase: "ocr",
+    label: "Đọc nội dung tài liệu",
+  },
+  {
+    phase: "question_extraction",
+    label: "Phân tích câu hỏi",
+  },
+  {
+    phase: "source_pdf_save",
+    label: "Lưu PDF gốc",
+  },
+  {
+    phase: "question_crops",
+    label: "Xử lý ảnh câu hỏi",
+  },
+  {
+    phase: "sqlite_save",
+    label: "Lưu đề thi",
+  },
+] as const;
+
+
+const PHASE_LABELS: Record<UploadJobPhase, string> = {
+  queued: "Đang chờ đến lượt xử lý",
+  starting: "Đang chuẩn bị xử lý tài liệu",
+  ocr: "Đang đọc nội dung tài liệu",
+  question_extraction: "Đang phân tích câu hỏi",
+  source_pdf_save: "Đang lưu PDF gốc",
+  question_crops: "Đang xử lý ảnh câu hỏi",
+  sqlite_save: "Đang lưu đề thi",
+  cloud_save: "Đang lưu đề thi",
+  completed: "Đã hoàn thành",
+};
+
+
+const PRIMARY =
+    "w-full rounded-md bg-[var(--color-primary)] px-4 py-2.5 font-medium text-white disabled:opacity-60";
+
+const SECONDARY =
+    "rounded-md border border-[var(--color-border)] px-3 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]";
+
+
+type PollState =
+    | {
+  kind: "checking";
+}
+    | {
+  kind: "retrying";
+  count: number;
+  delayMs: number;
+}
+    | {
+  kind: "paused";
+  message: string;
+}
+    | {
+  kind: "done";
+};
+
+
+function initialTracking(ownerId: string) {
+  try {
+    return {
+      record: readUploadTracking(
+          window.sessionStorage,
+          ownerId,
+      ),
+      blocked: false,
+    };
+  } catch {
+    return {
+      record: null,
+      blocked: true,
+    };
+  }
+}
+
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+
+  if (bytes < 1024 ** 2) {
+    return `${(bytes / 1024).toFixed(2)} KB`;
+  }
+
+  return `${(bytes / 1024 ** 2).toFixed(2)} MB`;
+}
+
+
+function formatElapsed(seconds: number): string {
+  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+
+function completedSteps(
+    job: UploadJob | null,
+): number {
+  if (!job) return 0;
+
+  if (job.status === "completed") {
+    return STEPS.length;
+  }
+
+  // Both persistence backends share the same UI stage.
+  const phase =
+      job.phase === "cloud_save"
+          ? "sqlite_save"
+          : job.phase;
+
+  return Math.max(
+      1,
+      STEPS.findIndex(
+          step => step.phase === phase,
+      ),
+  );
+}
+
+
 export function FileUpload() {
-  const [file, setFile] = useState<File | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
-  const [model, setModel] = useState("PaddleOCR-VL-1.6");
-  const [error, setError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const { user } = useAuth();
+
+  return user
+      ? (
+          <UploadPanel
+              key={user.id}
+              ownerId={user.id}
+          />
+      )
+      : null;
+}
+
+
+function UploadPanel({
+                       ownerId,
+                     }: {
+  ownerId: string;
+}) {
+  const [initial] = useState(
+      () => initialTracking(ownerId),
+  );
+
+  const [record, setRecord] =
+      useState<UploadTracking | null>(
+          initial.record,
+      );
+
+  const [storageBlocked, setStorageBlocked] =
+      useState(initial.blocked);
+
+  const [storageWarning, setStorageWarning] =
+      useState<string | null>(null);
+
+  const [file, setFile] =
+      useState<File | null>(null);
+
+  const [model, setModel] =
+      useState(
+          initial.record?.model ??
+          "PaddleOCR-VL-1.6",
+      );
+
+  const [dragging, setDragging] =
+      useState(false);
+
+  const [submitting, setSubmitting] =
+      useState(false);
+
+  const [job, setJob] =
+      useState<UploadJob | null>(null);
+
+  const [poll, setPoll] =
+      useState<PollState>({
+        kind: "checking",
+      });
+
+  const [revision, setRevision] =
+      useState(0);
+
+  const [error, setError] =
+      useState<string | null>(null);
+
+  const [elapsed, setElapsed] =
+      useState(0);
+
+  const inputRef =
+      useRef<HTMLInputElement>(null);
+
+  const submitRef =
+      useRef<AbortController | null>(null);
+
   const navigate = useNavigate();
 
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(true);
-  };
+  const jobId =
+      record?.jobId ?? null;
 
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-  };
+  const startedAt =
+      record?.startedAt ?? null;
 
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-    setError(null);
+  const terminal =
+      isTerminalUploadJob(job);
 
-    const droppedFile = e.dataTransfer.files[0];
-    validateAndSetFile(droppedFile);
-  };
+  const following =
+      jobId !== null &&
+      !terminal &&
+      poll.kind !== "paused";
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setError(null);
-    if (e.target.files && e.target.files.length > 0) {
-      validateAndSetFile(e.target.files[0]);
-    }
-  };
+  const busy =
+      submitting || following;
 
-  const validateAndSetFile = (selectedFile: File) => {
-    if (selectedFile.type !== "application/pdf") {
-      setError("Vui lòng chọn tệp PDF.");
+  const completed =
+      completedSteps(job);
+
+
+  useEffect(
+      () => () => submitRef.current?.abort(),
+      [],
+  );
+
+
+  // Reconnect to the saved job instead of submitting again.
+  useEffect(() => {
+    if (!jobId) return;
+
+    const controller =
+        new AbortController();
+
+    const signal =
+        controller.signal;
+
+    void followUploadJob({
+      jobId,
+      signal,
+      getJob: getUploadJob,
+
+      onUpdate: (updated) => {
+        if (signal.aborted) return;
+
+        setJob(updated);
+
+        setPoll({
+          kind:
+              isTerminalUploadJob(updated)
+                  ? "done"
+                  : "checking",
+        });
+      },
+
+      onRetry: (count, delayMs) => {
+        if (!signal.aborted) {
+          setPoll({
+            kind: "retrying",
+            count,
+            delayMs,
+          });
+        }
+      },
+    }).catch((cause: unknown) => {
+      if (signal.aborted) return;
+
+      setPoll({
+        kind: "paused",
+
+        message:
+            userErrorMessage(cause, "Chưa thể cập nhật tiến trình xử lý."),
+      });
+    });
+
+    return () => controller.abort();
+
+  }, [jobId, revision]);
+
+
+  useEffect(() => {
+    if (
+        startedAt === null ||
+        terminal
+    ) {
       return;
     }
-    setFile(selectedFile);
-  };
 
-  const formatFileSize = (bytes: number) => {
-    if (bytes === 0) return "0 Bytes";
-    const k = 1024;
-    const sizes = ["B", "KB", "MB", "GB"];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
-  };
+    const timer = window.setInterval(() => {
+      setElapsed(
+          Math.max(
+              0,
+              Math.floor(
+                  (Date.now() - startedAt) / 1000,
+              ),
+          ),
+      );
+    }, 1000);
 
-  const handleUpload = async () => {
-    if (!file) return;
+    return () =>
+        window.clearInterval(timer);
 
-    setIsUploading(true);
+  }, [startedAt, terminal]);
+
+
+  function chooseFile(
+      selected?: File,
+  ) {
+    if (
+        !selected ||
+        record ||
+        storageBlocked ||
+        submitRef.current
+    ) {
+      return;
+    }
+
+    if (
+        selected.type !== "application/pdf" &&
+        !selected.name.toLowerCase().endsWith(".pdf")
+    ) {
+      setError(
+          "Vui lòng chọn tệp PDF.",
+      );
+      return;
+    }
+
+    if (
+        !selected.size ||
+        selected.size > MAX_FILE_SIZE
+    ) {
+      setError(
+          "PDF phải có nội dung và không vượt quá 30 MB.",
+      );
+      return;
+    }
+
+    setFile(selected);
     setError(null);
+  }
+
+
+  function handleDrop(
+      event: DragEvent<HTMLDivElement>,
+  ) {
+    event.preventDefault();
+    setDragging(false);
+
+    chooseFile(
+        event.dataTransfer.files[0],
+    );
+  }
+
+
+  function handleFileChange(
+      event: ChangeEvent<HTMLInputElement>,
+  ) {
+    chooseFile(
+        event.target.files?.[0],
+    );
+
+    event.target.value = "";
+  }
+
+
+  async function handleUpload() {
+    if (
+        !file ||
+        record ||
+        storageBlocked ||
+        submitRef.current
+    ) {
+      return;
+    }
+
+    const pending: UploadTracking = {
+      jobId: null,
+      fileName: file.name,
+      fileSize: file.size,
+      model,
+      startedAt: Date.now(),
+    };
+
+    // Persist before POST to prevent silent resubmission.
+    try {
+      saveUploadTracking(
+          window.sessionStorage,
+          ownerId,
+          pending,
+      );
+    } catch {
+      setStorageWarning(
+          "Không thể lưu phiên theo dõi. " +
+          "Chưa gửi PDF; hãy kiểm tra cài đặt " +
+          "lưu trữ của trình duyệt.",
+      );
+      return;
+    }
+
+    const controller =
+        new AbortController();
+
+    submitRef.current = controller;
+
+    setRecord(pending);
+    setSubmitting(true);
+    setElapsed(0);
+    setError(null);
+    setStorageWarning(null);
+    setJob(null);
+
+    setPoll({
+      kind: "checking",
+    });
 
     try {
-      const response = await uploadPdf(file, model);
-      navigate(`/quiz/${response.exam_id}`);
-    } catch (err: any) {
-      setError(
-        err.message === "Failed to fetch"
-          ? "Không thể kết nối đến máy chủ. Vui lòng kiểm tra kết nối rồi thử lại."
-          : err.message || "Tải tệp lên không thành công."
-      );
-      setIsUploading(false);
+      const created =
+          await createUploadJob(
+              file,
+              model,
+              controller.signal,
+          );
+
+      controller.signal.throwIfAborted();
+
+      validateUploadJob(created);
+
+      const tracked = {
+        ...pending,
+        jobId: created.job_id,
+      };
+
+      try {
+        saveUploadTracking(
+            window.sessionStorage,
+            ownerId,
+            tracked,
+        );
+      } catch {
+        setStorageWarning(
+            "PDF đã được tiếp nhận nhưng chưa thể lưu tiến trình. Hãy giữ trang này mở cho đến khi hoàn thành.",
+        );
+      }
+
+      setRecord(tracked);
+      setJob(created);
+      setFile(null);
+
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setError(
+            userErrorMessage(cause, "Chưa xác nhận tài liệu đã được tiếp nhận. Hãy kiểm tra lịch sử trước khi tải lại."),
+        );
+      }
+
+    } finally {
+      if (
+          submitRef.current === controller
+      ) {
+        submitRef.current = null;
+      }
+
+      if (!controller.signal.aborted) {
+        setSubmitting(false);
+      }
     }
-  };
+  }
+
+
+  function resume() {
+    if (
+        !jobId ||
+        busy ||
+        terminal
+    ) {
+      return;
+    }
+
+    setPoll({
+      kind: "checking",
+    });
+
+    setRevision(
+        value => value + 1,
+    );
+  }
+
+
+  function resetTracking(
+      confirmUnknown = true,
+  ): boolean {
+    if (
+        busy ||
+        submitRef.current
+    ) {
+      return false;
+    }
+
+    if (
+        confirmUnknown &&
+        !terminal &&
+        (record || storageBlocked)
+    ) {
+      if (
+          !window.confirm(
+              "Bạn đã kiểm tra Lịch sử PDF chưa? " +
+              "Dừng theo dõi không hủy quá trình xử lý. " +
+              "Tải lại PDF có thể tạo đề trùng.",
+          )
+      ) {
+        return false;
+      }
+    }
+
+    try {
+      clearUploadTracking(
+          window.sessionStorage,
+          ownerId,
+      );
+    } catch {
+      setStorageWarning(
+          "Không thể xóa bản ghi theo dõi " +
+          "trong trình duyệt.",
+      );
+      return false;
+    }
+
+    setRecord(null);
+    setFile(null);
+    setJob(null);
+    setStorageBlocked(false);
+    setStorageWarning(null);
+    setError(null);
+
+    setPoll({
+      kind: "checking",
+    });
+
+    setElapsed(0);
+
+    return true;
+  }
+
+
+  function openExam() {
+    const examId =
+        job?.status === "completed"
+            ? job.result?.exam_id
+            : null;
+
+    if (
+        examId &&
+        resetTracking(false)
+    ) {
+      navigate(
+          `/quiz/${encodeURIComponent(examId)}`,
+      );
+    }
+  }
+
+
+  const label =
+      submitting
+          ? "Đang gửi PDF đến máy chủ"
+          : !jobId
+              ? "Chưa xác nhận tài liệu đã được tiếp nhận"
+              : job?.status === "completed"
+                  ? "Đã hoàn thành"
+                  : job?.status === "failed"
+                      ? "Xử lý thất bại"
+                      : poll.kind === "retrying"
+                          ? `Mất kết nối tạm thời — thử lại sau ${poll.delayMs / 1000}s`
+                          : poll.kind === "paused"
+                              ? "Đã tạm dừng theo dõi"
+                              : job
+                                  ? PHASE_LABELS[job.phase] ?? "Đang xử lý"
+                                  : "Đang kết nối lại với tác vụ";
+
 
   return (
-    <div className="w-full max-w-2xl mx-auto">
-      {!file ? (
-        <div
-          className={`relative border-2 border-dashed rounded-xl p-12 text-center transition-colors cursor-pointer ${
-            isDragging
-              ? "border-[var(--color-primary)] bg-[var(--color-primary-light)]"
-              : "border-[var(--color-border-strong)] hover:border-[var(--color-primary)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)]"
-          }`}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          <input
-            type="file"
-            ref={fileInputRef}
-            onChange={handleFileChange}
-            accept=".pdf"
-            className="hidden"
-          />
-          <svg
-            className="mx-auto h-12 w-12 text-[var(--color-text-muted)] mb-4"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth="2"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-          </svg>
-          <h3 className="mt-2 text-lg font-semibold text-[var(--color-text)]">
-            Tải tệp PDF lên
-          </h3>
-          <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-            Kéo thả tệp vào đây hoặc nhấn để chọn tệp
-          </p>
-        </div>
-      ) : (
-        <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-xl p-6 shadow-sm">
-          <div className="flex items-center justify-between mb-6">
-            <div className="flex items-center space-x-3">
-              <svg className="h-8 w-8 text-[var(--color-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-              </svg>
-              <div>
-                <p className="text-sm font-medium text-[var(--color-text)] truncate max-w-[200px] sm:max-w-xs">{file.name}</p>
-                <p className="text-xs text-[var(--color-text-muted)]">{formatFileSize(file.size)}</p>
-              </div>
+      <div className="mx-auto w-full max-w-2xl">
+
+        {storageBlocked ? (
+
+            <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
+
+              <p role="alert">
+                Không đọc được phiên theo dõi PDF đã lưu.
+              </p>
+
+              <Link
+                  to="/history"
+                  className="mt-3 block text-[var(--color-primary)]"
+              >
+                Xem lịch sử đề thi
+              </Link>
+
+              <button
+                  type="button"
+                  className={`${SECONDARY} mt-3`}
+                  onClick={() => resetTracking()}
+              >
+                Dừng theo dõi
+              </button>
+
             </div>
-            <button
-              onClick={() => setFile(null)}
-              className="text-[var(--color-text-muted)] hover:text-[var(--color-danger)] transition-colors p-1"
-              disabled={isUploading}
+
+        ) : !record && !file ? (
+
+            <div
+                className={`rounded-xl border-2 border-dashed p-12 text-center transition-colors ${
+                    dragging
+                        ? "border-[var(--color-primary)] bg-[var(--color-primary-light)]"
+                        : "border-[var(--color-border-strong)] bg-[var(--color-surface)]"
+                }`}
+
+                onDragOver={event => {
+                  event.preventDefault();
+                  setDragging(true);
+                }}
+
+                onDragLeave={() =>
+                    setDragging(false)
+                }
+
+                onDrop={handleDrop}
             >
-              <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-          
-          <button
-            onClick={handleUpload}
-            disabled={isUploading}
-            className="w-full py-2.5 px-4 bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-white font-medium rounded-md transition-colors disabled:opacity-70 disabled:cursor-not-allowed flex items-center justify-center"
-          >
-            {isUploading ? (
-              <>
-                <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+
+              <input
+                  ref={inputRef}
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  onChange={handleFileChange}
+                  className="hidden"
+              />
+
+              <button
+                  type="button"
+                  onClick={() =>
+                      inputRef.current?.click()
+                  }
+                  className="w-full rounded-md focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]"
+              >
+
+                <svg
+                    className="mx-auto mb-4 h-12 w-12 text-[var(--color-text-muted)]"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    aria-hidden="true"
+                >
+                  <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
+                  />
                 </svg>
-                Đang xử lý...
-              </>
-            ) : (
-              "Tạo bài trắc nghiệm"
-            )}
-          </button>
 
-          <label className="mt-4 block text-left text-sm text-[var(--color-text-secondary)]">
-            Mô hình OCR
-            <select
-              value={model}
-              onChange={(event) => setModel(event.target.value)}
-              disabled={isUploading}
-              className="mt-1 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[var(--color-text)]"
+                <span className="block text-lg font-semibold text-[var(--color-text)]">
+                            Tải tệp PDF lên
+                        </span>
+
+                <span className="mt-2 block text-sm text-[var(--color-text-muted)]">
+                            Kéo thả hoặc nhấn để chọn PDF · Tối đa 30 MB
+                        </span>
+
+              </button>
+
+            </div>
+
+        ) : (
+
+            <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6 shadow-sm">
+
+              {/* File information */}
+
+              <div className="mb-5 flex items-center justify-between gap-3">
+
+                <div className="min-w-0">
+
+                  <p
+                      className="truncate font-medium text-[var(--color-text)]"
+                      title={record?.fileName ?? file?.name}
+                  >
+                    {record?.fileName ?? file?.name}
+                  </p>
+
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    {
+                      formatSize(
+                          record?.fileSize ??
+                          file?.size ??
+                          0,
+                      )
+                    }
+                  </p>
+
+                </div>
+
+                {!record && (
+                    <button
+                        type="button"
+                        className={SECONDARY}
+                        onClick={() => {
+                          setFile(null);
+                          setError(null);
+                        }}
+                    >
+                      Bỏ chọn
+                    </button>
+                )}
+
+              </div>
+
+              {/* OCR model selection */}
+
+              <label className="mb-4 block text-sm text-[var(--color-text-secondary)]">
+
+                Chế độ nhận diện
+
+                <select
+                    value={record?.model ?? model}
+                    disabled={record !== null}
+
+                    onChange={event =>
+                        setModel(event.target.value)
+                    }
+
+                    className="mt-1 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[var(--color-text)] disabled:opacity-70"
+                >
+
+                  <option value="PaddleOCR-VL-1.6">
+                    Tài liệu có công thức, bảng và hình ảnh (khuyên dùng)
+                  </option>
+
+                  <option value="PP-OCRv6">
+                    Tài liệu chủ yếu là văn bản (nhanh)
+                  </option>
+
+                </select>
+
+              </label>
+
+              {!record ? (
+
+                  <button
+                      type="button"
+                      className={PRIMARY}
+                      onClick={handleUpload}
+                  >
+                    Tạo bài trắc nghiệm
+                  </button>
+
+              ) : (
+
+                  <section
+                      className="border-t border-[var(--color-border)] pt-5"
+                      aria-label="Tiến trình xử lý PDF"
+                  >
+
+                    <div className="mb-3 flex justify-between gap-3 text-sm">
+
+                      <strong>
+                        Tiến trình xử lý
+                      </strong>
+
+                      <span className="tabular-nums text-[var(--color-text-muted)]">
+                                    {formatElapsed(elapsed)}
+                                </span>
+
+                    </div>
+
+                    <p
+                        role="status"
+                        className="mb-4 text-sm text-[var(--color-primary)]"
+                    >
+                      {label}
+                    </p>
+
+                    {/* Processing stages */}
+
+                    <div className="space-y-3">
+
+                      {STEPS.map((step, index) => (
+
+                          <div
+                              key={step.phase}
+                              className="flex items-center gap-3 text-sm"
+                          >
+
+                                        <span
+                                            aria-hidden="true"
+
+                                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--color-border)] ${
+                                                index < completed
+                                                    ? "text-emerald-500"
+                                                    : index === completed && busy
+                                                        ? "animate-pulse text-[var(--color-primary)]"
+                                                        : "text-[var(--color-text-muted)]"
+                                            }`}
+                                        >
+
+                                            {
+                                              index < completed
+                                                  ? "✓"
+                                                  : index === completed && busy
+                                                      ? "●"
+                                                      : "○"
+                                            }
+
+                                        </span>
+
+                            <span
+                                className={
+                                  index <= completed
+                                      ? "text-[var(--color-text)]"
+                                      : "text-[var(--color-text-muted)]"
+                                }
+                            >
+                                            {step.label}
+                                        </span>
+
+                          </div>
+
+                      ))}
+
+                    </div>
+
+                    <div
+                        role="progressbar"
+                        aria-label="Giai đoạn hoàn thành"
+                        aria-valuemin={0}
+                        aria-valuemax={STEPS.length}
+                        aria-valuenow={completed}
+                        className="mt-5 h-2 overflow-hidden rounded-full bg-[var(--color-bg-tertiary)]"
+                    >
+
+                      <div
+                          className="h-full rounded-full bg-[var(--color-primary)] transition-all"
+
+                          style={{
+                            width: `${completed / STEPS.length * 100}%`,
+                          }}
+                      />
+
+                    </div>
+
+                    <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                      Đã hoàn thành {completed}/{STEPS.length} giai đoạn
+                    </p>
+
+                    {/* Ambiguous submission */}
+
+                    {!jobId && !submitting && (
+
+                        <p className="mt-4 text-sm text-[var(--color-text-secondary)]">
+
+                          PDF có thể đã được tiếp nhận.
+                          Hãy kiểm tra lịch sử đề thi trước khi tải lại.
+
+                        </p>
+
+                    )}
+
+                    {/* Temporary connection errors */}
+
+                    {poll.kind === "retrying" && (
+
+                        <p className="mt-4 text-sm text-[var(--color-text-secondary)]">
+
+                          Đang kết nối lại ({poll.count}/4).
+                          PDF không được gửi lại.
+
+                        </p>
+
+                    )}
+
+                    {/* Polling paused */}
+
+                    {poll.kind === "paused" && (
+
+                        <p
+                            role="alert"
+                            className="mt-4 text-sm text-[var(--color-text-secondary)]"
+                        >
+
+                          {poll.message} Tài liệu có thể vẫn đang được xử lý;
+                          không cần gửi lại PDF để tiếp tục theo dõi.
+
+                        </p>
+
+                    )}
+
+                    {/* Confirmed backend failure */}
+
+                    {job?.status === "failed" && (
+
+                        <p
+                            role="alert"
+                            className="mt-4 text-sm text-[var(--color-danger)]"
+                        >
+
+                          {
+                              uploadFailureMessage(job)
+                          }
+
+                        </p>
+
+                    )}
+
+                    {/* Completed upload */}
+
+                    {job?.status === "completed" && (
+
+                        <button
+                            type="button"
+                            className={`${PRIMARY} mt-4`}
+                            onClick={openExam}
+                        >
+                          Làm bài
+                        </button>
+
+                    )}
+
+                    {/* Resume the same job */}
+
+                    {jobId &&
+                        poll.kind === "paused" &&
+                        !terminal && (
+
+                            <button
+                                type="button"
+                                className={`${PRIMARY} mt-4`}
+                                onClick={resume}
+                            >
+                              Tiếp tục theo dõi
+                            </button>
+
+                        )}
+
+                    {/* History and tracking controls */}
+
+                    {!busy && (
+
+                        <div className="mt-4 flex flex-wrap items-center gap-3">
+
+                          <Link
+                              to="/history"
+                              className="text-sm text-[var(--color-primary)]"
+                          >
+                            Xem lịch sử đề thi
+                          </Link>
+
+                          <button
+                              type="button"
+                              className={SECONDARY}
+                              onClick={() =>
+                                  resetTracking()
+                              }
+                          >
+
+                            {
+                              terminal
+                                  ? "Chọn PDF khác"
+                                  : "Xóa theo dõi"
+                            }
+
+                          </button>
+
+                        </div>
+
+                    )}
+
+                    {busy && (
+
+                        <p className="mt-4 text-xs text-[var(--color-text-muted)]">
+
+                          {
+                            jobId
+                                ? "Bạn có thể rời trang và quay lại trang chủ để theo dõi tiến trình."
+                                : "Hãy giữ trang này mở trong khi hệ thống tiếp nhận PDF."
+                          }
+
+                        </p>
+
+                    )}
+
+                  </section>
+
+              )}
+
+            </div>
+
+        )}
+
+        {error && (
+
+            <p
+                role="alert"
+                className="mt-4 rounded-md bg-[var(--color-danger-light)] p-3 text-sm text-[var(--color-danger)]"
             >
-              <option value="PaddleOCR-VL-1.6">PaddleOCR-VL-1.6 · bố cục tài liệu, công thức và bảng</option>
-              <option value="PP-OCRv6">PP-OCRv6 · nhận dạng văn bản nhanh</option>
-            </select>
-          </label>
-        </div>
-      )}
+              {error}
+            </p>
 
-      {error && (
-        <div className="mt-4 p-3 bg-[var(--color-danger-light)] text-[var(--color-danger)] rounded-md text-sm text-center">
-          {error}
-        </div>
-      )}
-    </div>
+        )}
+
+        {storageWarning && (
+
+            <p
+                role="alert"
+                className="mt-4 text-sm text-[var(--color-text-secondary)]"
+            >
+              {storageWarning}
+            </p>
+
+        )}
+
+      </div>
   );
 }

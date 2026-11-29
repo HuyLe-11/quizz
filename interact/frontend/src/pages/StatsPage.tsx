@@ -13,7 +13,8 @@ const questionTypeLabels: Record<QuestionType, string> = {
 function formatTime(seconds: number) {
   const hours = Math.floor(seconds / 3600);
   const mins = Math.floor((seconds % 3600) / 60);
-  return `${hours > 0 ? `${hours} giờ ` : ""}${mins} phút` || "0 phút";
+
+  return `${hours > 0 ? `${hours} giờ ` : ""}${mins} phút`;
 }
 
 function scoreColor(score: number) {
@@ -65,7 +66,7 @@ export function StatsPage() {
   const pathD = buildStepPath(scoreProgress.map((item) => item.score));
 
   // keep attempts in chronological order (oldest first) to match scoreProgress
-  const attemptsChron = attempts.slice().reverse();
+  const attemptsChron = attempts.filter((a) => (a.question_results ?? []).some((r) => r.is_graded !== false)).reverse();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
@@ -122,7 +123,7 @@ export function StatsPage() {
                 }}
               >
                 <div className="flex h-28 w-28 items-center justify-center rounded-full bg-[var(--color-surface)] text-center">
-                  <p className="text-3xl font-semibold text-[var(--color-text)]">{stats.avgScore}%</p>
+                  <p className="text-3xl font-semibold text-[var(--color-text)]">{totalQuestions ? `${stats.avgScore}%` : "Chưa chấm"}</p>
                 </div>
               </div>
               <p className="mt-5 text-sm uppercase tracking-[0.25em] text-[var(--color-text-secondary)]">Điểm trung bình</p>
@@ -260,7 +261,7 @@ export function StatsPage() {
                       <td className="px-6 py-4 align-top text-[var(--color-text)] font-medium">{attempt.exam_title}</td>
                       <td className="px-6 py-4 align-top">
                         <span className={`inline-flex items-center rounded-full px-3 py-1 text-sm font-semibold ${badgeTone(attempt.score)}`}>
-                          {attempt.score}%
+                          {(attempt.question_results ?? []).some((r) => r.is_graded !== false) ? `${attempt.score}%` : "Chưa chấm"}
                         </span>
                       </td>
                       <td className="px-6 py-4 align-top text-[var(--color-text-muted)]">{formatTime(attempt.time_spent)}</td>
@@ -353,6 +354,7 @@ export function StatsPage() {
                         fill_in: { correct: 0, total: 0 },
                       };
                       (att.question_results || []).forEach((qr) => {
+                        if (qr.is_graded === false) return;
                         if (!counts[qr.type]) counts[qr.type] = { correct: 0, total: 0 };
                         counts[qr.type].total += 1;
                         if (qr.is_correct) counts[qr.type].correct += 1;
@@ -390,8 +392,8 @@ export function StatsPage() {
         <div className="fixed inset-0 z-70 flex items-center justify-center p-6">
           <div className="absolute inset-0 bg-black/40" onClick={() => setDevPopup({ open: false, attemptId: null })} />
           <div className="relative z-80 max-w-sm w-full rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] p-6">
-            <h3 className="text-lg font-semibold text-[var(--color-text)]">Tính năng đang được phát triển</h3>
-            <p className="mt-2 text-sm text-[var(--color-text-secondary)]">Chức năng xem lại chi tiết đang được hoàn thiện và sẽ có trong bản cập nhật tiếp theo.</p>
+            <h3 className="text-lg font-semibold text-[var(--color-text)]">Chưa có chi tiết bài làm tại đây</h3>
+            <p className="mt-2 text-sm text-[var(--color-text-secondary)]">Bạn vẫn có thể theo dõi điểm số và tiến độ học tập trên biểu đồ này.</p>
             <div className="mt-4 flex justify-end">
               <button onClick={() => setDevPopup({ open: false, attemptId: null })} className="rounded-full bg-[var(--color-primary)] px-4 py-2 text-sm font-semibold text-[var(--color-primary-foreground)]">Đóng</button>
             </div>

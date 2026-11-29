@@ -2,16 +2,14 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { FileUpload } from "../components/upload/FileUpload";
 import { SubjectGrid } from "../components/subject/SubjectGrid";
-import { MOCK_SUBJECTS, MOCK_EXAMS, MOCK_EXAM } from "../data/mockData";
+import { MOCK_SUBJECTS, MOCK_EXAMS } from "../data/mockData";
 import type { Subject } from "../types/types";
-import { useQuiz } from "../contexts/QuizContext";
 
 /**
  * Landing page with upload area and subject selection.
  */
 export function HomePage() {
   const [selectedSubject, setSelectedSubject] = useState<Subject | null>(null);
-  const { startQuiz } = useQuiz();
   const navigate = useNavigate();
 
   const handleSubjectSelect = (subject: Subject) => {
@@ -25,7 +23,6 @@ export function HomePage() {
   const handleExamStart = (examId: string) => {
     // In a real app, you would fetch the exam data first
     // For now, we use the mock exam
-    startQuiz(MOCK_EXAM);
     navigate(`/quiz/${examId}`);
   };
 

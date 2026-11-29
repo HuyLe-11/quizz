@@ -31,7 +31,7 @@ export function AttemptReview() {
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-semibold text-[var(--color-text)]">Xem lại: {attempt.exam_title}</h1>
-          <p className="text-sm text-[var(--color-text-secondary)]">Điểm: {attempt.score}% — Thời gian: {Math.floor(attempt.time_spent/60)} phút {attempt.time_spent%60} giây</p>
+          <p className="text-sm text-[var(--color-text-secondary)]">Điểm: {(attempt.question_results ?? []).some((r) => r.is_graded !== false) ? `${attempt.score}%` : "Chưa chấm"} — Thời gian: {Math.floor(attempt.time_spent/60)} phút {attempt.time_spent%60} giây</p>
         </div>
         <Link to="/stats" className="text-sm text-[var(--color-primary)]">Quay lại</Link>
       </div>
@@ -46,7 +46,7 @@ export function AttemptReview() {
                   <div className="text-sm text-[var(--color-text-secondary)]">Câu {qr.question_id} — Dạng: {questionTypeNames[qr.type] || qr.type}</div>
                   {question && <div className="mt-2 text-[var(--color-text)]">{question.question}</div>}
                 </div>
-                <div className={`ml-4 font-semibold ${qr.is_correct ? 'text-emerald-400' : 'text-rose-400'}`}>{qr.is_correct ? 'Đúng' : 'Sai'}</div>
+                <div className={`ml-4 font-semibold ${qr.is_graded === false ? 'text-[var(--color-text-muted)]' : qr.is_correct ? 'text-emerald-400' : 'text-rose-400'}`}>{qr.is_graded === false ? 'Chưa chấm' : qr.is_correct ? 'Đúng' : 'Sai'}</div>
               </div>
 
               {question?.explanation && (
