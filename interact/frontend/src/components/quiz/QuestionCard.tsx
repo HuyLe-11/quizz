@@ -1,21 +1,31 @@
 import { useQuiz } from "../../contexts/QuizContext";
+
 import { QuestionContent } from "./QuestionContent";
 import { ExplanationBox } from "./ExplanationBox";
 import { McpQuestion } from "./McpQuestion";
 import { TrueFalseQuestion } from "./TrueFalseQuestion";
 import { StatementQuestion } from "./StatementQuestion";
-import {
-    canGradeQuestion,
-    checkQuestionCorrectness,
-} from "../../services/stats";
-import {
-    canCheckAnswer,
-} from "../../utils/quizSession";
 import { MatchingQuestion } from "./MatchingQuestion";
 import { FillInQuestion } from "./FillInQuestion";
 import { QuestionTools } from "./QuestionTools";
 import { SourceFidelityView } from "./SourceFidelityView";
-import type { Question } from "../../types/types";
+
+import {
+    canGradeQuestion,
+    checkQuestionCorrectness,
+} from "../../services/stats";
+
+import {
+    canCheckAnswer,
+} from "../../utils/quizSession";
+
+import {
+    isAiExamId,
+} from "../../services/aiExam";
+
+import type {
+    Question,
+} from "../../types/types";
 
 interface QuestionCardProps {
     question: Question;
@@ -30,9 +40,17 @@ export function QuestionCard({
 
     const revealed =
         state.is_submitted ||
-        Boolean(state.checked_questions[question.question_id]);
+        Boolean(
+            state.checked_questions[
+                question.question_id
+                ],
+        );
 
-    const answer = state.answers[question.question_id];
+    const answer =
+        state.answers[question.question_id];
+
+    const aiGenerated =
+        isAiExamId(state.exam?.id ?? "");
 
     const getBadgeStyle = (type: string) => {
         switch (type) {
@@ -73,25 +91,62 @@ export function QuestionCard({
     };
 
     const renderQuestionInput = () => {
-        if (question.response_mode === "true_false") return <StatementQuestion question={question} />;
-        if (question.response_mode === "review") return (
-            <div className="space-y-3">
-                <p role="alert">Câu hỏi cần đối chiếu PDF, chưa thể làm bài tự động.</p>
-                {question.options?.map((o) => <div key={o.label}><strong>{o.label}. </strong><QuestionContent content={o.content} inlineImages={question.inline_images} /></div>)}
-            </div>
-        );
+        if (
+            question.response_mode === "true_false"
+        ) {
+            return (
+                <StatementQuestion question={question} />
+            );
+        }
+
+        if (
+            question.response_mode === "review"
+        ) {
+            return (
+                <div className="space-y-3">
+                    <p role="alert">
+                        Câu hỏi cần đối chiếu PDF,
+                        chưa thể làm bài tự động.
+                    </p>
+
+                    {question.options?.map((option) => (
+                        <div key={option.label}>
+                            <strong>
+                                {option.label}.{" "}
+                            </strong>
+
+                            <QuestionContent
+                                content={option.content}
+                                inlineImages={
+                                    question.inline_images
+                                }
+                            />
+                        </div>
+                    ))}
+                </div>
+            );
+        }
+
         switch (question.type) {
             case "mcp":
-                return <McpQuestion question={question} />;
+                return (
+                    <McpQuestion question={question} />
+                );
 
             case "true_false_ng":
-                return <TrueFalseQuestion question={question} />;
+                return (
+                    <TrueFalseQuestion question={question} />
+                );
 
             case "matching":
-                return <MatchingQuestion question={question} />;
+                return (
+                    <MatchingQuestion question={question} />
+                );
 
             case "fill_in":
-                return <FillInQuestion question={question} />;
+                return (
+                    <FillInQuestion question={question} />
+                );
 
             default:
                 return (
@@ -104,28 +159,44 @@ export function QuestionCard({
 
     return (
         <div className="w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl p-6 md:p-8 shadow-sm animate-fade-in-up">
+
             <div className="flex flex-wrap items-center gap-3 mb-6">
-        <span className="font-mono text-sm font-bold text-[var(--color-text-muted)]">
-          {question.section_label
-                      ? `${question.section_label} · Câu ${
-                          question.pdf_question_number ?? question.question_id
+
+                <span className="font-mono text-sm font-bold text-[var(--color-text-muted)]">
+                    {question.section_label
+                        ? `${question.section_label} · Câu ${
+                            question.pdf_question_number ??
+                            question.question_id
                         }`
-                      : `Câu ${
-                          question.pdf_question_number ?? questionIndex + 1
+                        : `Câu ${
+                            question.pdf_question_number ??
+                            question.session_source_index ??
+                            questionIndex + 1
                         }`}
-        </span>
+                </span>
 
                 <span
                     className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider border ${getBadgeStyle(question.type)}`}
                 >
-          {question.response_mode === "true_false" ? "Đúng / Sai từng mệnh đề" : question.response_mode === "review" ? "Cần rà soát" : formatTypeLabel(question.type)}
-        </span>
+                    {question.response_mode === "true_false"
+                        ? "Đúng / Sai từng mệnh đề"
+                        : question.response_mode === "review"
+                            ? "Cần rà soát"
+                            : formatTypeLabel(question.type)}
+                </span>
 
-                {!question.response_mode && question.type === "mcp" &&
+                {aiGenerated && (
+                    <span className="rounded-full border border-[var(--color-primary)] bg-[var(--color-primary-light)] px-2.5 py-0.5 text-xs font-semibold text-[var(--color-primary)]">
+                        AI Generated
+                    </span>
+                )}
+
+                {!question.response_mode &&
+                    question.type === "mcp" &&
                     question.multiple_choice && (
                         <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[var(--color-bg-secondary)] text-[var(--color-text-secondary)] border border-[var(--color-border)]">
-              Chọn nhiều đáp án
-            </span>
+                            Chọn nhiều đáp án
+                        </span>
                     )}
             </div>
 
@@ -137,10 +208,19 @@ export function QuestionCard({
                 />
             </div>
 
-            <SourceFidelityView question={question} />
+            {!aiGenerated && (
+                <SourceFidelityView question={question} />
+            )}
 
             <div className="mb-4">
-                {revealed && !canGradeQuestion(question) && <p className="mb-3 text-sm text-[var(--color-text-muted)]">Chưa có đáp án xác minh; câu này không tính điểm.</p>}
+                {revealed &&
+                    !canGradeQuestion(question) && (
+                        <p className="mb-3 text-sm text-[var(--color-text-muted)]">
+                            Chưa có đáp án xác minh;
+                            câu này không tính điểm.
+                        </p>
+                    )}
+
                 {renderQuestionInput()}
             </div>
 
@@ -149,32 +229,50 @@ export function QuestionCard({
                 question.response_mode !== "review" && (
                     <button
                         type="button"
-                        disabled={!canCheckAnswer(question, answer)}
-                        onClick={() => checkAnswer(question.question_id)}
+                        disabled={
+                            !canCheckAnswer(
+                                question,
+                                answer,
+                            )
+                        }
+                        onClick={() =>
+                            checkAnswer(
+                                question.question_id,
+                            )
+                        }
                         className="mt-3 rounded-lg bg-[var(--color-primary)] px-4 py-2 font-semibold text-white disabled:opacity-50"
                     >
                         Kiểm tra đáp án
                     </button>
                 )}
 
-            {revealed && canGradeQuestion(question) && (
-                <p
-                    role="status"
-                    className={`mt-3 font-semibold ${
-                        checkQuestionCorrectness(question, answer)
-                            ? "text-[var(--color-success)]"
-                            : "text-[var(--color-danger)]"
-                    }`}
-                >
-                    {checkQuestionCorrectness(question, answer)
-                        ? "Chính xác!"
-                        : "Chưa chính xác"}
-                </p>
-            )}
+            {revealed &&
+                canGradeQuestion(question) && (
+                    <p
+                        role="status"
+                        className={`mt-3 font-semibold ${
+                            checkQuestionCorrectness(
+                                question,
+                                answer,
+                            )
+                                ? "text-[var(--color-success)]"
+                                : "text-[var(--color-danger)]"
+                        }`}
+                    >
+                        {checkQuestionCorrectness(
+                            question,
+                            answer,
+                        )
+                            ? "Chính xác!"
+                            : "Chưa chính xác"}
+                    </p>
+                )}
 
-            {revealed && question.question_record_id && (
-                <QuestionTools question={question} />
-            )}
+            {revealed &&
+                !aiGenerated &&
+                question.question_record_id && (
+                    <QuestionTools question={question} />
+                )}
 
             {revealed &&
                 question.explanation && (
