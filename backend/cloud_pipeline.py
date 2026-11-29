@@ -25,6 +25,7 @@ try:
     from backend.engine.parser_inline_media import (
         KEY as MEDIA_KEY,
         build_inline_media,
+        build_scan_inline_media,
     )
 
     from backend.engine.paddle_client import extract_page_texts
@@ -65,6 +66,7 @@ except ModuleNotFoundError as exc:
     from engine.parser_inline_media import (
         KEY as MEDIA_KEY,
         build_inline_media,
+        build_scan_inline_media,
     )
 
     from engine.paddle_client import extract_page_texts
@@ -412,6 +414,20 @@ def process_cloud_pdf(
                         questions,
                         exam_id,
                     )
+
+
+                    if (
+                        not media_index
+                        and not inline_crops
+                        and extraction_method == "paddleocr"
+                    ):
+                        media_index, inline_crops = build_scan_inline_media(
+                            contents,
+                            page_texts,
+                            questions,
+                            exam_id,
+                            normalized_pages,
+                        )
 
                 crop_images.update(inline_crops)
 

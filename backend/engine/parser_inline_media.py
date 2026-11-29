@@ -126,6 +126,365 @@ def _calibrate(pages, occurrences, graphics):
     return best[2]
 
 
+def build_scan_inline_media(
+    pdf_bytes,
+    raw_pages,
+    questions,
+    exam_id,
+    ocr_pages,
+):
+    """Project only a uniquely owned, bounded scan illustration."""
+
+    from .pdf_layout import QUESTION_RE, _sources, bbox
+
+    if len(raw_pages) != len(ocr_pages):
+        return {}, {}
+
+    occurrences = defaultdict(list)
+    claims = defaultdict(list)
+
+    for pn, text in enumerate(raw_pages, 1):
+        for path, kind, box, _ in _images(text):
+            occurrences[path].append(
+                (pn, kind, box)
+            )
+
+    if not occurrences or len(occurrences) > 120:
+        return {}, {}
+
+    for q in questions:
+        for b in q["question_content"]:
+            for path, _, _, _ in _images(b["value"]):
+                claims[path].append(
+                    (q, "stem")
+                )
+
+        for opt in q["mcp_options"]:
+            for b in opt["content"]:
+                for path, _, _, _ in _images(b["value"]):
+                    claims[path].append(
+                        (q, "option")
+                    )
+
+    entries, crops = {}, {}
+
+    total_bytes = 0
+
+    with pymupdf.open(
+        stream=pdf_bytes,
+        filetype="pdf",
+    ) as doc:
+
+        if len(doc) != len(raw_pages):
+            return {}, {}
+
+        for pn, (page, raw) in enumerate(
+            zip(doc, ocr_pages),
+            1,
+        ):
+            if (
+                page.rotation
+                or page.rect != page.mediabox
+                or page.cropbox != page.mediabox
+                or page.get_text("text").strip()
+                or page.first_widget is not None
+                or not isinstance(raw, dict)
+            ):
+                continue
+
+            images = page.get_image_info()
+
+            if len(images) != 1 or (
+                (
+                    pymupdf.Rect(images[0]["bbox"])
+                    & page.rect
+                ).get_area()
+                < 0.95 * page.rect.get_area()
+            ):
+                continue
+
+            sources = [
+                (n, d)
+                for n, d in _sources(raw)
+                if d
+                and isinstance(
+                    n.get("parsing_res_list"),
+                    list,
+                )
+            ]
+
+            if len(sources) != 1:
+                continue
+
+            node, (w, h) = sources[0]
+
+            if abs(
+                (w / h)
+                / (page.rect.width / page.rect.height)
+                - 1
+            ) > 0.01:
+                continue
+
+            blocks = []
+
+            for b in node["parsing_res_list"]:
+                if not isinstance(b, dict):
+                    break
+
+                box = bbox(b.get("block_bbox"))
+
+                if not box or not (
+                    0 <= box[0] < box[2] <= w
+                    and 0 <= box[1] < box[3] <= h
+                ):
+                    break
+
+                label = str(
+                    b.get("block_label", "")
+                ).lower()
+
+                text = b.get("block_content") or ""
+
+                if not isinstance(text, str):
+                    break
+
+                blocks.append(
+                    (label, text, box)
+                )
+
+            else:
+                # Never estimate individual question positions
+                # inside a combined OCR layout block.
+
+                heads = []
+
+                for label, text, box in blocks:
+                    matches = [
+                        QUESTION_RE.match(line)
+                        for line in text.splitlines()
+                    ]
+
+                    numbers = [
+                        int(m[1])
+                        for m in matches
+                        if m
+                    ]
+
+                    if numbers:
+                        if (
+                            len(numbers) != 1
+                            or not QUESTION_RE.match(text)
+                        ):
+                            break
+
+                        heads.append(
+                            (numbers[0], box)
+                        )
+
+                else:
+                    heads.sort(
+                        key=lambda pair: pair[1][1]
+                    )
+
+                    if len({
+                        n for n, _ in heads
+                    }) != len(heads):
+                        continue
+
+                    for path, found in occurrences.items():
+                        if (
+                            len(found) != 1
+                            or found[0][0] != pn
+                        ):
+                            continue
+
+                        _, kind, source_box = found[0]
+
+                        owners = claims[path]
+
+                        if (
+                            len(owners) != 1
+                            or owners[0][1] != "stem"
+                        ):
+                            continue
+
+                        q = owners[0][0]
+
+                        stem = "\n".join(
+                            b["value"]
+                            for b in q["question_content"]
+                        )
+
+                        if (
+                            q.get("page_number") != pn
+                            or q.get("shared_passage")
+                            or q.get(
+                                PRESENTATION_KEY,
+                                {},
+                            ).get("response_mode") == "true_false"
+                            or not FIGURE.search(stem)
+                        ):
+                            continue
+
+                        number = q.get(
+                            "source_question_number",
+                            q.get("question_id"),
+                        )
+
+                        bands = [
+                            (a, b)
+                            for (n, a), (m, b)
+                            in zip(heads, heads[1:])
+                            if n == number
+                            and m == n + 1
+                            and a[3] <= b[1]
+                        ]
+
+                        if len(bands) != 1:
+                            continue
+
+                        a, b = bands[0]
+
+                        box = tuple(source_box)
+
+                        if not (
+                            a[1]
+                            <= box[1]
+                            < box[3]
+                            <= b[1]
+                        ):
+                            continue
+
+                        labels = {
+                            "image": {"image", "figure"},
+                            "chart": {"chart"},
+                            "diagram": {"diagram"},
+                        }
+
+                        matched = [
+                            (label, text, r)
+                            for label, text, r in blocks
+                            if r == box
+                            and label in labels.get(
+                                kind,
+                                set(),
+                            )
+                        ]
+
+                        if len(matched) != 1:
+                            continue
+
+                        # Reject overlap with other layout blocks.
+
+                        pixel = pymupdf.Rect(box)
+
+                        if any(
+                            (
+                                pixel & pymupdf.Rect(r)
+                            ).get_area() > 0
+                            for item in blocks
+                            for r in [item[2]]
+                            if item != matched[0]
+                        ):
+                            continue
+
+                        clip = pymupdf.Rect(
+                            box[0] * page.rect.width / w,
+                            box[1] * page.rect.height / h,
+                            box[2] * page.rect.width / w,
+                            box[3] * page.rect.height / h,
+                        )
+
+                        if (
+                            clip.get_area()
+                            > 0.5 * page.rect.get_area()
+                            or clip.width * clip.height
+                            * 6.25 > 4_000_000
+                            or len(crops) >= 80
+                        ):
+                            continue
+
+                        # Ignore removable red answer circles.
+                        # Reject annotations that may carry content.
+
+                        unsafe = False
+
+                        for annot in page.annots() or ():
+                            if (
+                                annot.rect & clip
+                            ).get_area() <= 0:
+                                continue
+
+                            color = (
+                                annot.colors.get("stroke")
+                                or []
+                            )
+
+                            if (
+                                annot.type[1] != "Circle"
+                                or len(color) != 3
+                                or color[0] < 0.8
+                                or max(color[1:]) > 0.2
+                                or annot.colors.get("fill")
+                            ):
+                                unsafe = True
+                                break
+
+                        if unsafe:
+                            continue
+
+                        pix = page.get_pixmap(
+                            matrix=pymupdf.Matrix(
+                                2.5,
+                                2.5,
+                            ),
+                            clip=clip,
+                            alpha=False,
+                            annots=False,
+                        )
+
+                        data = pix.tobytes("png")
+
+                        if (
+                            len(data) > 2 * 1024 * 1024
+                            or total_bytes + len(data)
+                            > 16 * 1024 * 1024
+                        ):
+                            continue
+
+                        digest = hashlib.sha256(
+                            f"scan:{pn}:{path}".encode()
+                        ).hexdigest()[:32]
+
+                        name = (
+                            f"{exam_id}/"
+                            f"question-media-{digest}.png"
+                        )
+
+                        entry = entries.setdefault(
+                            q["id"],
+                            {
+                                "fingerprint": _fingerprint(q),
+                                "assets": {},
+                                "question": stem,
+                                "override_stem": False,
+                            },
+                        )
+
+                        entry["assets"][path] = {
+                            "image_path": name,
+                            "page": pn,
+                            "bbox": list(clip),
+                            "method": "scan_layout_candidate",
+                        }
+
+                        crops[name] = data
+
+                        total_bytes += len(data)
+
+    return entries, crops
+
+
 def build_inline_media(pdf_bytes, raw_pages, questions, exam_id):
     """Return question-ID sidecars plus bounded local crop bytes."""
 
