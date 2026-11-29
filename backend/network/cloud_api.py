@@ -283,8 +283,8 @@ async def handle_cloud_repository_error(
         status_code=502,
         content={
             "detail": (
-                "Không thể truy cập Supabase. "
-                "Hãy kiểm tra log backend."
+                "Chưa thể hoàn tất thao tác. "
+                "Vui lòng kiểm tra kết nối và trạng thái dữ liệu trước khi thử lại."
             ),
         },
     )
@@ -762,27 +762,27 @@ def _syllabus_http_error(exc: SyllabusRAGError) -> HTTPException:
             if "HTTP 429" in message:
                 return HTTPException(
                     status_code=503,
-                    detail="Gemini quota is temporarily exhausted. Retry later.",
+                    detail="Dịch vụ AI đang bận. Vui lòng thử lại sau.",
                     headers={"Retry-After": "30"},
                 )
             return HTTPException(
                 status_code=502,
-                detail="Gemini could not create all syllabus embeddings. Retry later.",
+                detail="Chưa thể xử lý toàn bộ đề cương. Vui lòng thử lại sau.",
             )
         if "GEMINI_API_KEY" in message:
             return HTTPException(
                 status_code=503,
-                detail="Syllabus embedding is not configured on the backend.",
+                detail="Dịch vụ xử lý đề cương tạm thời không khả dụng.",
             )
         cause = cause.__cause__ or cause.__context__
     if isinstance(exc, SyllabusRAGPersistenceError):
         return HTTPException(
             status_code=502,
-            detail="Syllabus persistence did not complete. Retry the same prepared operation.",
+            detail="Chưa thể xác nhận đề cương đã được lưu. Vui lòng thử lại thao tác hiện tại.",
         )
     return HTTPException(
         status_code=502,
-        detail="Could not complete syllabus ingestion. Retry later.",
+        detail="Không thể hoàn tất xử lý đề cương. Vui lòng thử lại sau.",
     )
 
 
@@ -961,19 +961,19 @@ async def search_syllabus(
         if exc.status_code == 429:
             raise HTTPException(
                 status_code=503,
-                detail="Gemini quota is temporarily exhausted. Retry later.",
+                detail="Dịch vụ AI đang bận. Vui lòng thử lại sau.",
                 headers={"Retry-After": "30"},
             ) from exc
         raise HTTPException(
             status_code=502,
-            detail="Gemini query embedding failed. Retry later.",
+            detail="Không thể tìm nội dung phù hợp lúc này. Vui lòng thử lại sau.",
         ) from exc
     except GeminiValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except GeminiServiceError as exc:
         raise HTTPException(
             status_code=503,
-            detail="Gemini query embedding is unavailable. Retry later.",
+            detail="Dịch vụ tìm kiếm nội dung tạm thời không khả dụng.",
         ) from exc
 
     if matches is None:
@@ -1038,25 +1038,25 @@ async def generate_syllabus_questions(
         if exc.status_code == 429:
             raise HTTPException(
                 status_code=503,
-                detail="Gemini quota is temporarily exhausted. Retry later.",
+                detail="Dịch vụ AI đang bận. Vui lòng thử lại sau.",
                 headers={"Retry-After": "30"},
             ) from exc
         raise HTTPException(
             status_code=502,
-            detail="Question generation service failed. Retry later.",
+            detail="Không thể tạo câu hỏi lúc này. Vui lòng thử lại sau.",
         ) from exc
     except QuestionOutputError as exc:
         logger.warning("rag=question_generation output_validation=failed reason=%s", str(exc))
         raise HTTPException(
             status_code=502,
-            detail="Question generation returned an invalid response. Retry later.",
+            detail="Bộ câu hỏi chưa đạt yêu cầu. Vui lòng tạo lại.",
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except GeminiServiceError as exc:
         raise HTTPException(
             status_code=503,
-            detail="Question generation service is unavailable. Retry later.",
+            detail="Dịch vụ tạo câu hỏi tạm thời không khả dụng.",
         ) from exc
 
     if result is None:

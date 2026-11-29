@@ -45,7 +45,8 @@ class UploadJobErrorTests(unittest.TestCase):
             PaddleOCRTimeoutError("sensitive provider details")
         )
         self.assertEqual(job["error_status"], 504)
-        self.assertIn("PaddleOCR", job["error"])
+        self.assertIn("phản hồi quá lâu", job["error"])
+        self.assertNotIn("PaddleOCR", job["error"])
         self.assertNotIn("sensitive", job["error"])
 
     def test_ocr_no_text_returns_422(self):
