@@ -48,6 +48,7 @@ try:
         detect_red_mark_pdf,
     )
     from backend.engine.parser_pipeline import parse_pdf_questions
+    from backend.engine.scan_quality_gate import severe_scan_loss
     from backend.engine.parser_production_model import attach_presentations, presentation_index, apply_presentation, KEY, DOCUMENT_KEY, document_context
 
 except ModuleNotFoundError as exc:
@@ -72,6 +73,7 @@ except ModuleNotFoundError as exc:
         detect_red_mark_pdf,
     )
     from engine.parser_pipeline import parse_pdf_questions
+    from engine.scan_quality_gate import severe_scan_loss
     from engine.parser_production_model import attach_presentations, presentation_index, apply_presentation, KEY, DOCUMENT_KEY, document_context
 
 
@@ -129,6 +131,25 @@ def _parse_upload_questions(
             )
 
         parsed = parse_pdf_questions(contents, pages, name, embed_context=False)
+        findings = severe_scan_loss(
+            contents,
+            pages,
+            parsed["questions"],
+        )
+
+        if findings:
+            logger.warning(
+                "parser=scan_quality status=rejected findings=%s",
+                findings,
+            )
+
+            raise HTTPException(
+                422,
+                "OCR không nhận diện đủ câu hỏi. "
+                "Không lưu đề; hãy sử dụng PDF rõ hơn "
+                "hoặc thử model PaddleOCR-VL.",
+            )
+
         return attach_presentations(contents, parsed)
 
 
