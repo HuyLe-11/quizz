@@ -15,8 +15,12 @@ from uuid import UUID, uuid4
 
 
 DEFAULT_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "data" / "storage" / "ocr-journal" / "jobs.sqlite3"
+    (
+        Path("/tmp/quizpdf")
+        if os.getenv("VERCEL")
+        else Path(__file__).resolve().parents[1] / "data" / "storage"
+    )
+    / "ocr-journal" / "jobs.sqlite3"
 )
 
 MAX_RESULT_BYTES = 16 * 1024 * 1024

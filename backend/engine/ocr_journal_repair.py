@@ -11,12 +11,12 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from backend.engine.ocr_job_journal import (
+from .ocr_job_journal import (
     DEFAULT_PATH,
     OCRJobJournal,
 )
 
-from backend.engine.ocr_journal_recovery import (
+from .ocr_journal_recovery import (
     PRIMARY_MODEL,
     SUPPLEMENTAL_MODEL,
     RecoveryInspectionError,

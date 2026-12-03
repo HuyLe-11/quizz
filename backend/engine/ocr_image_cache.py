@@ -18,8 +18,12 @@ import numpy as np
 from .ocr_job_journal import OCRJobJournal
 
 DEFAULT_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "data" / "storage" / "ocr-images" / "images.sqlite3"
+    (
+        Path("/tmp/quizpdf")
+        if os.getenv("VERCEL")
+        else Path(__file__).resolve().parents[1] / "data" / "storage"
+    )
+    / "ocr-images" / "images.sqlite3"
 )
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_PANEL_PIXELS = 4_000_000

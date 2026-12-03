@@ -466,7 +466,12 @@ def main() -> None:
             "Use --user-id and the exact --apply EXAM_ID."
         )
 
-    from backend.cloud_repository import CloudRepository
+    try:
+        from backend.cloud_repository import CloudRepository
+    except ModuleNotFoundError as exc:
+        if exc.name != "backend":
+            raise
+        from cloud_repository import CloudRepository
 
     try:
         from dotenv import load_dotenv

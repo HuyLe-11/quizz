@@ -16,12 +16,12 @@ import cv2
 import fitz
 import numpy as np
 
-from backend.engine.pdf_layout import (
+from .pdf_layout import (
     locate,
     question_segments,
 )
 
-from backend.engine.pdf_render_policy import (
+from .pdf_render_policy import (
     plan_crop_render,
 )
 

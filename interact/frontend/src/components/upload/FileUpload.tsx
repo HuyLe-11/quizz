@@ -273,7 +273,7 @@ function UploadPanel({
 
   // Reconnect to the saved job instead of submitting again.
   useEffect(() => {
-    if (!jobId) return;
+    if (!jobId || terminal) return;
 
     const controller =
         new AbortController();
@@ -321,7 +321,7 @@ function UploadPanel({
 
     return () => controller.abort();
 
-  }, [jobId, revision]);
+  }, [jobId, revision, terminal]);
 
 
   useEffect(() => {
@@ -490,6 +490,9 @@ function UploadPanel({
 
       setRecord(tracked);
       setJob(created);
+      if (isTerminalUploadJob(created)) {
+        setPoll({ kind: "done" });
+      }
       setFile(null);
 
     } catch (cause) {

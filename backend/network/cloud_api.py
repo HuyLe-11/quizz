@@ -76,6 +76,8 @@ try:
         Progress,
         UploadJobManager,
         UploadQueueFull,
+        Work,
+        _public_failure,
     )
 except ModuleNotFoundError as exc:
     if exc.name != "backend":
@@ -127,6 +129,8 @@ except ModuleNotFoundError as exc:
         Progress,
         UploadJobManager,
         UploadQueueFull,
+        Work,
+        _public_failure,
     )
 
 
@@ -1204,6 +1208,59 @@ async def upload_pdf(
     }
 
 
+def _run_sync_upload_job(work: Work) -> dict[str, Any]:
+    """Execute an upload job synchronously inside serverless runtimes (e.g. Vercel)."""
+    job_id = str(uuid.uuid4())
+    current_phase = "starting"
+
+    def update_phase(phase: str) -> None:
+        nonlocal current_phase
+        current_phase = phase
+
+    try:
+        result = work(update_phase)
+    except HTTPException as exc:
+        logger.info(
+            "job=%s status=failed http_status=%s",
+            job_id,
+            exc.status_code,
+        )
+        return {
+            "job_id": job_id,
+            "status": "failed",
+            "phase": current_phase,
+            "result": None,
+            "error": str(exc.detail),
+            "error_status": exc.status_code,
+        }
+    except Exception as exc:
+        status_code, message = _public_failure(exc)
+        logger.exception(
+            "job=%s status=failed http_status=%d error_type=%s",
+            job_id,
+            status_code,
+            type(exc).__name__,
+        )
+        return {
+            "job_id": job_id,
+            "status": "failed",
+            "phase": current_phase,
+            "result": None,
+            "error": message,
+            "error_status": status_code,
+        }
+
+    logger.info("job=%s status=completed", job_id)
+    return {
+        "job_id": job_id,
+        "status": "completed",
+        "phase": "completed",
+        "result": result,
+        "error": None,
+        "error_status": None,
+    }
+
+
 @app.post(
     "/api/upload/jobs",
     status_code=202,
@@ -1215,25 +1272,12 @@ async def create_upload_job(
     file: UploadFile = File(...),
     model: str = Form("PaddleOCR-VL-1.6"),
 ):
-    if os.getenv("VERCEL"):
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Upload jobs yêu cầu backend chạy liên tục. "
-                "Không hỗ trợ worker nền trên Vercel Functions."
-            ),
-        )
-
     contents, filename = await _read_upload(
         file,
         model,
     )
 
     owner_id, access_token = identity
-
-    jobs: ScopedUploadJobs = (
-        request.app.state.cloud_jobs
-    )
 
     def run_pipeline(progress: Progress):
         return process_cloud_pdf(
@@ -1244,6 +1288,22 @@ async def create_upload_job(
             access_token,
             progress,
         )
+
+    if os.getenv("VERCEL"):
+        job = await run_in_threadpool(
+            _run_sync_upload_job,
+            run_pipeline,
+        )
+        response.status_code = 200
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "success": True,
+            "data": job,
+        }
+
+    jobs: ScopedUploadJobs = (
+        request.app.state.cloud_jobs
+    )
 
     try:
         job = jobs.submit(
@@ -1453,7 +1513,7 @@ def _direct_plan(owner_id: str, payload: DirectUploadSpec) -> str:
     ):
         raise HTTPException(
             400,
-            "PDF ho?c m? h?nh OCR kh?ng h?p l?.",
+            "PDF hoặc mô hình OCR không hợp lệ.",
         )
 
     checkpoint = CloudOCRCheckpoint.from_digest(
@@ -1509,7 +1569,7 @@ def _run_direct_upload(
     if _direct_plan(owner_id, payload) != exam_id:
         raise HTTPException(
             409,
-            "Phi?n upload ?? thay ??i. H?y t?o l?i k? ho?ch upload.",
+            "Phiên upload đã thay đổi. Hãy tạo lại kế hoạch upload.",
         )
 
     path = f"{owner_id}/pdfs/{exam_id}.pdf"
@@ -1526,7 +1586,7 @@ def _run_direct_upload(
             ):
                 raise HTTPException(
                     409,
-                    "?? thi kh?ng kh?p d? li?u ngu?n.",
+                    "Đề thi không khớp dữ liệu nguồn.",
                 )
 
             return {
@@ -1546,7 +1606,7 @@ def _run_direct_upload(
         ):
             raise HTTPException(
                 422,
-                "PDF tr?n Storage kh?ng kh?p d? li?u ?? ch?n.",
+                "PDF trên Storage không khớp dữ liệu đã chọn.",
             )
 
         logger.info(
@@ -1573,17 +1633,26 @@ def create_direct_job(
     response: Response,
     identity: CurrentIdentity,
 ):
-    if os.getenv("VERCEL"):
-        raise HTTPException(
-            503,
-            "Upload jobs y?u c?u backend ch?y li?n t?c.",
-        )
-
     if _direct_plan(identity[0], payload) != str(payload.exam_id):
         raise HTTPException(
             409,
-            "Phi?n upload kh?ng h?p l?.",
+            "Phiên upload không hợp lệ.",
         )
+
+    if os.getenv("VERCEL"):
+        job = _run_sync_upload_job(
+            lambda progress: _run_direct_upload(
+                payload,
+                identity,
+                progress,
+            ),
+        )
+        response.status_code = 200
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "success": True,
+            "data": job,
+        }
 
     try:
         job = request.app.state.cloud_jobs.submit(
@@ -1597,7 +1666,7 @@ def create_direct_job(
     except UploadQueueFull as exc:
         raise HTTPException(
             429,
-            "H?ng ??i PDF ?? ??y.",
+            "Hàng đợi PDF đã đầy.",
             headers={"Retry-After": "5"},
         ) from exc
 

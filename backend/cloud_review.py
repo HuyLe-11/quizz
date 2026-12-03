@@ -18,30 +18,42 @@ from uuid import UUID
 
 try:
     from backend.source_pdf_cache import SOURCE_PDF_CACHE
+    from backend.cloud_repository import (
+        BUCKET,
+        CloudRepository,
+    )
+    from backend.engine.pdf_tools import (
+        RedMarkConfig,
+        detect_red_mark_pdf,
+    )
+    from backend.engine.pdf_group_review import (
+        crop_question_pdf,
+    )
+    from backend.engine.registered_review_evidence import (
+        registered_evidence,
+        review_fingerprint,
+        merge_registered_evidence,
+    )
 except ModuleNotFoundError as exc:
     if exc.name != "backend":
         raise
     from source_pdf_cache import SOURCE_PDF_CACHE
-
-from backend.cloud_repository import (
-    BUCKET,
-    CloudRepository,
-)
-
-from backend.engine.pdf_tools import (
-    RedMarkConfig,
-    detect_red_mark_pdf,
-)
-
-from backend.engine.pdf_group_review import (
-    crop_question_pdf,
-)
-
-from backend.engine.registered_review_evidence import (
-    registered_evidence,
-    review_fingerprint,
-    merge_registered_evidence,
-)
+    from cloud_repository import (
+        BUCKET,
+        CloudRepository,
+    )
+    from engine.pdf_tools import (
+        RedMarkConfig,
+        detect_red_mark_pdf,
+    )
+    from engine.pdf_group_review import (
+        crop_question_pdf,
+    )
+    from engine.registered_review_evidence import (
+        registered_evidence,
+        review_fingerprint,
+        merge_registered_evidence,
+    )
 
 
 logger = logging.getLogger("quizpdf")

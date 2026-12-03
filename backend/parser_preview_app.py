@@ -20,22 +20,38 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from backend.engine.paddle_client import (
-    PaddleOCRAPIError,
-    PaddleOCRTimeoutError,
-    extract_page_texts,
-    recognize_pdf,
-)
-
-from backend.engine.parser_structure_review import (
-    review_question_structure,
-)
-
-from backend.engine.parser_pipeline import (
-    normalize_option_layout,
-    parse_pdf_questions,
-    parse_text_questions,
-)
+try:
+    from backend.engine.paddle_client import (
+        PaddleOCRAPIError,
+        PaddleOCRTimeoutError,
+        extract_page_texts,
+        recognize_pdf,
+    )
+    from backend.engine.parser_structure_review import (
+        review_question_structure,
+    )
+    from backend.engine.parser_pipeline import (
+        normalize_option_layout,
+        parse_pdf_questions,
+        parse_text_questions,
+    )
+except ModuleNotFoundError as exc:
+    if exc.name != "backend":
+        raise
+    from engine.paddle_client import (
+        PaddleOCRAPIError,
+        PaddleOCRTimeoutError,
+        extract_page_texts,
+        recognize_pdf,
+    )
+    from engine.parser_structure_review import (
+        review_question_structure,
+    )
+    from engine.parser_pipeline import (
+        normalize_option_layout,
+        parse_pdf_questions,
+        parse_text_questions,
+    )
 
 
 BACKEND_DIR = Path(__file__).resolve().parent

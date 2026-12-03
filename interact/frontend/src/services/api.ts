@@ -30,7 +30,7 @@ const API_BASE_URL = `${API_ORIGIN}/api`;
 
 const REQUEST_TIMEOUT_MS = 20_000;
 const EXAM_LOAD_TIMEOUT_MS = 120_000;
-const UPLOAD_TIMEOUT_MS = 120_000;
+const UPLOAD_TIMEOUT_MS = 180_000;
 const SYLLABUS_TIMEOUT_MS = 600_000;
 const POLLING_INTERVAL_MS = 2_000;
 const MAX_POLLING_TIME_MS = 600_000;
@@ -522,7 +522,7 @@ async function createDirectUploadJob(
 ): Promise<UploadJob> {
 
     if (file.size < 1 || file.size > 30 * 1024 * 1024) {
-        throw new Error("Dung l??ng PDF kh?ng h?p l?.");
+        throw new Error("Dung lượng PDF không hợp lệ.");
     }
 
     const supabase = requireSupabase();
@@ -533,7 +533,7 @@ async function createDirectUploadJob(
     } = await supabase.auth.getSession();
 
     if (sessionError || !session) {
-        throw new Error("Phi?n ??ng nh?p kh?ng h?p l?.");
+        throw new Error("Phiên đăng nhập không hợp lệ.");
     }
 
     const spec = {
@@ -558,7 +558,7 @@ async function createDirectUploadJob(
         plan.source_path !==
         `${session.user.id}/pdfs/${plan.exam_id}.pdf`
     ) {
-        throw new Error("???ng d?n PDF kh?ng h?p l?.");
+        throw new Error("Đường dẫn PDF không hợp lệ.");
     }
 
     signal?.throwIfAborted();
@@ -592,7 +592,7 @@ async function createDirectUploadJob(
             || await pdfDigest(data) !== spec.sha256
         ) {
             throw new Error(
-                `Kh?ng th? upload PDF: ${error.message}`,
+                `Không thể upload PDF: ${error.message}`,
             );
         }
     }
@@ -623,10 +623,15 @@ export async function createUploadJob(
     model = "PaddleOCR-VL-1.6",
     signal?: AbortSignal,
 ): Promise<UploadJob> {
-    if (
+    const preferDirectUpload =
         import.meta.env.VITE_DIRECT_PDF_UPLOAD === "1"
-        && usesUploadJobs()
-    ) {
+        || (
+            !import.meta.env.DEV
+            && import.meta.env.VITE_DIRECT_PDF_UPLOAD !== "0"
+        )
+        || file.size > 4 * 1024 * 1024;
+
+    if (preferDirectUpload && usesUploadJobs()) {
         return createDirectUploadJob(file, model, signal);
     }
 

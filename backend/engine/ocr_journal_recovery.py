@@ -11,7 +11,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from backend.engine.ocr_job_journal import (
+from .ocr_job_journal import (
     DEFAULT_PATH,
     MAX_RESULT_BYTES,
     OCRJobJournal,

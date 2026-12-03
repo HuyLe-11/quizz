@@ -19,8 +19,12 @@ from uuid import UUID
 logger = logging.getLogger("quizpdf")
 
 CHECKPOINT_ROOT = (
-    Path(__file__).resolve().parent
-    / "data" / "storage" / "cloud-checkpoints"
+    (
+        Path("/tmp/quizpdf")
+        if os.getenv("VERCEL")
+        else Path(__file__).resolve().parent / "data" / "storage"
+    )
+    / "cloud-checkpoints"
 )
 CHECKPOINT_TTL_SECONDS = 24 * 60 * 60
 CHECKPOINT_VERSION = 1
